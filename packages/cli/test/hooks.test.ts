@@ -561,7 +561,7 @@ test("Claude's Bash hook names each concurrent child to quest implementer, never
 				JSON.parse(hook({ ...call, agent_id: agent, tool_input: { command } }, deps)).hookSpecificOutput.updatedInput
 					.command,
 			).toBe(`${command} --claude-session '${agent}'`);
-	for (const command of ["quest status 7", "quest review --base origin/main"])
+	for (const command of ["quest pr status 7", "quest review --base origin/main"])
 		expect(hook({ ...call, tool_input: { command } }, deps)).not.toContain("updatedInput");
 	// A call from a directory outside any checkout is named too.
 	const outside = {
@@ -574,7 +574,7 @@ test("Claude's Bash hook names each concurrent child to quest implementer, never
 		hookEventName: "PreToolUse",
 		updatedInput: { command: `quest --root ${cwd} implementer --claude-session 'a1'` },
 	});
-	expect(hook({ ...outside, tool_input: { command: "quest status 7" } }, deps)).toBe("");
+	expect(hook({ ...outside, tool_input: { command: "quest pr status 7" } }, deps)).toBe("");
 });
 
 test("Claude's Bash hook names each session-naming quest call in place, denies one in sh -c, and never allows one", () => {
@@ -613,7 +613,7 @@ test("Claude's Bash hook names each session-naming quest call in place, denies o
 	// Help, other quest commands, and mere mentions run as before.
 	for (const command of [
 		"quest implementer --help | head",
-		"quest status 7 | head",
+		"quest pr status 7 | head",
 		"quest records flush && echo ok",
 		"echo quest review | cat",
 		"grep -n 'quest implementer' README.md",
@@ -1133,7 +1133,7 @@ test("an Antigravity conversation keeps where it started and notes each branch i
 		}),
 	).toBe(false);
 	expect(readStarted(env, "agy", "c1")!.branches!.map((b) => b.name)).toEqual(["quest/m0/a", "quest/m0/b"]);
-	// `quest iterate` keeps the PR it took, and a coordinator's is not its own.
+	// `quest pr hold` keeps the PR it took, and a coordinator's is not its own.
 	const lone = { ...env, ANTIGRAVITY_CONVERSATION_ID: "c1" };
 	const pull = "https://github.com/Acme/Proj/pull/7";
 	expect(noteBranch({ branch: "patch-1", pull }, unwarned, lone, 1)).toBe(true);
@@ -1406,7 +1406,7 @@ test("a compaction asks only the coordinator that owns the loop to rotate, and t
 	expect(JSON.parse(stop()).systemMessage).toBe(resumeNotice("compacted once", "/quest-yolo resume"));
 	const task = (command: string) => [{ id: "t1", type: "shell", command }];
 	expect(JSON.parse(stop(task("quest wait --decisions"))).systemMessage).toContain("/quest-yolo resume");
-	expect(stop(task("quest merge 1 --land abc"))).toBe("");
+	expect(stop(task("quest pr land 1 abc"))).toBe("");
 	expect(stop([], "sdk-cli")).toBe("");
 	expect(stop(null)).toBe("");
 	const delegates = [{ thread: "t1", environment: null, target: "quest/m0/a.md" }];

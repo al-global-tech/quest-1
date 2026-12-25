@@ -188,6 +188,8 @@ export {
 	type HoldEnd,
 	type HoldEnds,
 	heldToken,
+	holdClaim,
+	holdClaimNonce,
 	isHoldLabel,
 	latestHold,
 } from "./hold";
@@ -276,6 +278,7 @@ export {
 	handedBack,
 	models,
 	type NewCaused,
+	openMaintainerWaits,
 	type PrBodyOp,
 	patchPrBody,
 	questItems,

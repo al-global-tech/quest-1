@@ -1,4 +1,4 @@
-// `cli_auto_enqueue`: what `quest ready` lands with nobody picking it.
+// `cli_auto_enqueue`: what `quest pr ready` lands with nobody picking it.
 import { expect, test } from "bun:test";
 import type { Status } from "@kixel-ai/quest-core";
 import { A, B, page, pr, pull, reviewStatus, setup } from "@kixel-ai/quest-github/test/status-fakes";

@@ -1,4 +1,4 @@
-// `cli_auto_enqueue`: whether `quest ready` may land the PR it just readied with nobody picking it. It is stricter than
+// `cli_auto_enqueue`: whether `quest pr ready` may land the PR it just readied with nobody picking it. It is stricter than
 // a coordinator's auto-merge pick, which settles by judgment what this refuses. Each gate fails closed.
 
 import {
@@ -73,7 +73,7 @@ const MIGRATION = /\.sql$|(?:^|\/)migrations?\//i;
 const GAP = String.raw`(?:\s|/\*[\s\S]*?\*/|--[^\n]*\n)+`;
 const DESTRUCTIVE = new RegExp(String.raw`\bDROP${GAP}(?:TABLE|COLUMN)\b|\bTRUNCATE\b`, "i");
 
-/** Why `quest ready` leaves the PR for a pick, or null when it lands it. */
+/** Why `quest pr ready` leaves the PR for a pick, or null when it lands it. */
 export function enqueueRefusal(facts: EnqueueFacts): string | null {
 	const { status, files } = facts;
 	const record = status.reviewRecord;
@@ -96,7 +96,7 @@ export function enqueueRefusal(facts: EnqueueFacts): string | null {
 	// A parked quest changes no code, and quest check alone judges it.
 	if (facts.routine !== "park" && !facts.gated && status.checks.passed <= (record === null ? 0 : 1))
 		return "its base requires no check and none has reported, so landing would not wait for one still to start";
-	if (facts.ambiguousMethod) return "its repository allows several merge methods, so quest merge must name one";
+	if (facts.ambiguousMethod) return "its repository allows several merge methods, so quest pr land must name one";
 	if (status.landingStopped !== null && MANUAL.includes(status.landingStopped.reason))
 		return `${status.landingStopped.actor} took it out of the queue`;
 
@@ -181,7 +181,8 @@ async function enqueueFacts(
 		requirements(github, pr, target),
 		headFiles(github, pr, target, sha),
 	]);
-	if (status.head !== sha) throw new Error(`the head of ${status.url} moved while it was read; run quest ready again`);
+	if (status.head !== sha)
+		throw new Error(`the head of ${status.url} moved while it was read; run quest pr ready again`);
 	const files = rows?.map(changedFile) ?? null;
 	const inBase = head.repo != null && object(head.repo).id === object(base.repo).id;
 	const body = typeof pull.body === "string" ? pull.body : "";

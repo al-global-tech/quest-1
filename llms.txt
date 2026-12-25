@@ -15,7 +15,7 @@ Quest has two parts, and most repositories need only the first:
 - `gh auth login`, or `GH_TOKEN` or `GITHUB_TOKEN`, for every command that reads or writes GitHub. `quest check` and `quest unblocked` work offline.
 - Claude Code, Codex, or both, logged in. One reviews an `XS` or `S` pull request. `M` and larger, a contributor's, or one that changes workflows, actions, or `CODEOWNERS` needs both.
 - On Linux, `bwrap` and `socat` on `PATH`, for the sandbox of Claude Code reviews.
-- To land with `quest merge`, "Allow auto-merge" in the GitHub repository's settings, unless the base has GitHub's own merge queue. `quest-land` needs the setting too. On a base with neither queue, `--direct` merges at once without it, but only when the user asks.
+- To land with `quest pr land`, "Allow auto-merge" in the GitHub repository's settings, unless the base has GitHub's own merge queue. `quest-land` needs the setting too. On a base with neither queue, `--direct` merges at once without it, but only when the user asks.
 - Quests pushed to the default branch: `quest start` reads them there, not from the checkout.
 
 **Exit codes**: 0 done, 1 failure, 2 invalid arguments or input, 3 refused, timed out, or no reviewer available. `quest review` exits 0 whatever it found; read its last line. `quest gate` and `quest fmt` exit with the status of what they ran.
@@ -25,8 +25,8 @@ Quest has two parts, and most repositories need only the first:
 - Set up: `quest init`, `quest uninstall`, `quest setup`, `quest upgrade`
 - Read the tree: `quest check`, `quest unblocked`, `quest waiting`, `quest next`
 - Change the tree: `quest mv`, `quest rm`, `quest resolve` (the Git merge driver)
-- Work on a pull request: `quest start`, `quest iterate`, `quest ready`, `quest release`, `quest status`, `quest wait`, `quest pr`
-- Review and land: `quest review`, `quest merge`
+- Work on a pull request: `quest start`, `quest wait`, `quest pr` (`hold`, `handoff`, `ready`, `release`, `status`, and more)
+- Review and land: `quest review`, `quest pr land`
 - Instructions for agents: `quest guide`, `quest context`, `quest skill`, `quest schema`, `quest help`
 - Route and coordinate agents: `quest models`, `quest loop`, `quest gate`
 - Optional CI: `quest test`, `quest changed`, `quest fmt`, `quest cache`, `quest ci`
@@ -40,7 +40,7 @@ Quest has two parts, and most repositories need only the first:
 - `quest fmt` passes every argument on to the formatter, `--help` and `--root` included. Write `quest --root <dir> fmt`, and `quest help fmt` for its help.
 - `quest unblocked <path>` explains one quest and refuses `--json`, `--limit`, and `--unclaimed`, which apply to the ranking.
 - `quest models <size> --role` takes `code` or `review`. A quest whose `## Role` is `advice` uses `code`.
-- `quest merge <pr> --land <sha>` takes the full 40-character SHA of the pull request's head.
+- `quest pr land <pr> <sha>` takes the full 40-character SHA of the pull request's head.
 
 ## Start here
 

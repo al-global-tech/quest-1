@@ -158,7 +158,7 @@ const common = {
 	pr: s.nullable(s.string()),
 	/** The base quest it is or carries. */
 	quest: s.nullable(s.string()),
-	/** The PR head this was decided on, which `quest merge --land` takes. */
+	/** The PR head this was decided on, which `quest pr land` takes. */
 	head: s.nullable(s.string()),
 	idleSince: s.nullable(s.string()),
 	/** Why, most pressing first; never empty. */

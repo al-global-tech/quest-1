@@ -2,7 +2,7 @@
 // online reviewer the base requires, and a maintainer decision recorded in a comment after the head was committed that
 // nothing has answered. An optional reviewer's findings, such as CodeRabbit's on a base that requires none of its
 // checks, are suggestions and hold nothing.
-import type { Repository, Signal } from "@kixel-ai/quest-core";
+import { holdClaimNonce, type Repository, type Signal } from "@kixel-ai/quest-core";
 import { array, type GitHubReader, type ObjectValue, object, string } from "./client";
 import { type Activity, bodyFindings, isBot, login, readActivity, reviewerOf } from "./online-review";
 import { permission } from "./permission";
@@ -389,7 +389,14 @@ export function verifiedWriterComments(
 	for (const { row, at, on } of rows) {
 		const body = typeof row.body === "string" ? row.body.trim() : "";
 		const user = row.author == null ? null : object(row.author);
-		if (body === "" || typeof at !== "string" || user === null || user.__typename !== "User") continue;
+		if (
+			body === "" ||
+			holdClaimNonce(body) !== null ||
+			typeof at !== "string" ||
+			user === null ||
+			user.__typename !== "User"
+		)
+			continue;
 		const who = string(user.login);
 		if (!writers.has(who)) continue;
 		found.push({ login: who, at, ...(on !== undefined && { on }), body });

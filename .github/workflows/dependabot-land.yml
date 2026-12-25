@@ -1,6 +1,6 @@
 name: Bot landing
 
-# Requests landing for a Dependabot update through `quest merge --land`, pinned to
+# Requests landing for a Dependabot update through `quest pr land`, pinned to
 # the head it judged. docs/pull-requests.md has the caller, which runs on
 # `pull_request_target`.
 #
@@ -128,7 +128,7 @@ jobs:
           permission-contents: write
           permission-pull-requests: write
           permission-merge-queues: write
-          # quest merge refuses a head with a failed check, which a private repository shows only with these.
+          # quest pr land refuses a head with a failed check, which a private repository shows only with these.
           permission-actions: read
           permission-checks: read
           permission-statuses: read
@@ -139,10 +139,10 @@ jobs:
           PR_URL: ${{ inputs.pr-url }}
         run: |
           status=0
-          bun --no-env-file --config=quest/packages/cli/bunfig.toml quest/packages/cli/src/bin.ts merge "$PR_URL" --land "$PR_HEAD" --auto || status=$?
-          # A refusal is no failure: a failed check here would block the maintainer's own `quest merge --land`.
+          bun --no-env-file --config=quest/packages/cli/bunfig.toml quest/packages/cli/src/bin.ts pr land "$PR_URL" "$PR_HEAD" --auto || status=$?
+          # A refusal is no failure: a failed check here would block the maintainer's own `quest pr land`.
           if [ "$status" = 3 ]; then
-            echo "::notice::quest merge refused $PR_URL, so a maintainer must land it; see this step's log"
+            echo "::notice::quest pr land refused $PR_URL, so a maintainer must land it; see this step's log"
           else
             exit "$status"
           fi

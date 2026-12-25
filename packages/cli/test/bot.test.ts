@@ -206,8 +206,8 @@ describe("arguments and output", () => {
 			"--deny=a*",
 		);
 		expect(code).toBe(0);
-		expect(stdout).toMatch(/^::notice::.*a%0A::error::%25b.*quest merge .*\n$/);
-		expect(stdout).toContain(`quest merge ${URL_} --land ${HEAD}`);
+		expect(stdout).toMatch(/^::notice::.*a%0A::error::%25b.*quest pr land .*\n$/);
+		expect(stdout).toContain(`quest pr land ${URL_} ${HEAD}`);
 		expect(readFileSync(output, "utf8")).toBe("request_landing=false\n");
 	});
 

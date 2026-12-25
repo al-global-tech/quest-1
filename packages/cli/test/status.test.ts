@@ -383,7 +383,7 @@ test("drops the landing exit once the PR enters the merge queue or auto-merge ag
 		});
 		return (await pullRequestStatus(pr, setup([body]).deps)).landingStopped?.reason ?? null;
 	};
-	// `quest merge --land` disables auto-merge and enables it again, often within the same second.
+	// `quest pr land` disables auto-merge and enables it again, often within the same second.
 	expect(await stopped(disabled, { autoMergeRequest: autoMerge("2026-10-07T12:01:00Z") })).toBeNull();
 	expect(await stopped(ejected, { autoMergeRequest: autoMerge("2026-10-07T12:05:00Z") })).toBeNull();
 	expect(await stopped(removed, { mergeQueueEntry: queue("2026-10-07T12:05:00Z") })).toBeNull();
@@ -677,7 +677,7 @@ test("a push between pages, a GraphQL error, or a missing PR fails instead of mi
 test("an invalid PR argument is a usage error before authentication", async () => {
 	const errors: string[] = [];
 	const output = { stdout: () => {}, stderr: (text: string) => errors.push(text) };
-	expect(await main(["status", "https://evil.example/example/project/pull/1"], output)).toBe(2);
+	expect(await main(["pr", "status", "https://evil.example/example/project/pull/1"], output)).toBe(2);
 	expect(errors.join("")).toContain("GitHub pull request URL");
 });
 

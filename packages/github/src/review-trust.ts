@@ -1,5 +1,5 @@
 // Which `quest review` commit statuses count: only one set on a commit of the PR by a user with write access to the base
-// repository, bound to that commit's diff from its merge base. The land gate and `quest status` read the review from
+// repository, bound to that commit's diff from its merge base. The land gate and `quest pr status` read the review from
 // them alone, through one walk, so they cannot disagree.
 import {
 	ASK_FIRST_GATES,
@@ -293,7 +293,7 @@ interface Counted {
 	status: ObjectValue;
 }
 
-/** How {@link countedReview} reads: for the land gate, which fails closed, or for `quest status`, which reports. */
+/** How {@link countedReview} reads: for the land gate, which fails closed, or for `quest pr status`, which reports. */
 interface Reading {
 	/**
 	 * A read that reports, not gates: a head no status covers falls back to the newest passing writer's status on another

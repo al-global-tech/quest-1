@@ -1,4 +1,4 @@
-// `quest status`, `quest pr view`, and `quest pr list`: a pull request's state, discussion, and files, as stable plain lines.
+// `quest pr status`, `quest pr view`, and `quest pr list`: a pull request's state, discussion, and files, as stable plain lines.
 import type { Check, Comment, PullFiles, PullView, Status } from "@kixel-ai/quest-core";
 
 /**

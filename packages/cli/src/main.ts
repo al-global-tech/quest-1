@@ -7,15 +7,7 @@ import { argumentBoundary } from "./commands/arguments";
 import { registerCache, registerChanged, registerCi, registerFmt, registerGate, registerTest } from "./commands/ci";
 import { type Cli, createCli, type Output, UsageError } from "./commands/cli";
 import { registerInit, registerSetup, registerUninstall, registerUpgrade } from "./commands/install";
-import {
-	registerIterate,
-	registerMerge,
-	registerPr,
-	registerReady,
-	registerRelease,
-	registerStatus,
-	registerWait,
-} from "./commands/pr";
+import { registerPr, registerWait } from "./commands/pr";
 import {
 	registerCheck,
 	registerLoop,
@@ -47,11 +39,6 @@ export const COMMANDS: ((cli: Cli) => void)[] = [
 	registerLoop,
 	registerStart,
 	registerWait,
-	registerStatus,
-	registerIterate,
-	registerReady,
-	registerMerge,
-	registerRelease,
 	registerPr,
 	registerModels,
 	registerImplementer,

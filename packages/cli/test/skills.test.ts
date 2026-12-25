@@ -90,7 +90,7 @@ test("contributor takeover moves work to a writer PR only from the live cleared 
 		const { body, instructions } = skill(name)!;
 		expect(body).toMatch(/takeover.*replacement PR/i);
 		expect(instructions).toContain("Maintainer decision: takeover");
-		expect(instructions).toMatch(/quest status <pr-url>.*security-pass clear.*exempt.*exact head and body/);
+		expect(instructions).toMatch(/quest pr status <pr-url>.*security-pass clear.*exempt.*exact head and body/);
 		expect(instructions).toMatch(/verified SHA.*writer-owned replacement PR.*commits and attribution/);
 		expect(instructions).toMatch(/`Supersedes: #<original>`.*closes the original once it lands/);
 		expect(instructions).toContain("Never push to the contributor's branch");
@@ -274,7 +274,7 @@ test("coordinators own open writer PRs and avoid shared-worktree/narrow-runtimeM
 	expect(coord).toContain("for the child to run, never the coordinator");
 	const run = skill("run")!.body;
 	expect(run).toContain("Own every open writer PR");
-	expect(run).toContain("quest iterate --takeover");
+	expect(run).toContain("quest pr hold --takeover=starter");
 	expect(run).toContain("Never skip `starter-hold` on a draft your own delegate finished");
-	expect(skill("iterate")!.body).toContain("--takeover");
+	expect(skill("iterate")!.body).toContain("--takeover=starter");
 });

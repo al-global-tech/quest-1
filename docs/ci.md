@@ -272,7 +272,7 @@ release-gating test runs after a `release_gate = false` one, and any root `flake
 Node or Nix dependency, so a service such as Kixel Quest can validate a
 manifest straight from a git tree. `quest check --no-stubs` skips this check.
 
-`quest check` and `quest merge` ask for Nix only where `quest.toml` declares a
+`quest check` and `quest pr land` ask for Nix only where `quest.toml` declares a
 feature that uses it:
 
 | `quest.toml` declares | Root `flake.nix` | Kixel Quest's binary cache in `nixConfig` |

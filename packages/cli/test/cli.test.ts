@@ -309,7 +309,7 @@ test("schema lists the commands that print JSON, and describes what one prints",
 	const { code, stdout } = run("schema");
 	expect(code).toBe(0);
 	const commands = stdout.trimEnd().split("\n");
-	expect(commands).toEqual(expect.arrayContaining(["unblocked", "waiting", "next", "status", "pr view", "review"]));
+	expect(commands).toEqual(expect.arrayContaining(["unblocked", "waiting", "next", "pr status", "pr view", "review"]));
 	// Every command that takes --json is described, so none is left to a hand-kept list.
 	for (const command of commands) {
 		const words = command.split(" ");

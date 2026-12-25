@@ -196,7 +196,28 @@ export function questItems(body: string, title: "Waiting" | "Scheduled"): { item
 	return { items, problems };
 }
 
-/** `body` without its hand-back sections, which `quest ready` drops as it marks a draft ready. */
+/**
+ * What each `## Waiting` item still asks of the maintainer: one that names no other party and is not checked off as
+ * `- [x]`. Prose without a list is one such item, and a heading with nothing under it none.
+ */
+export function openMaintainerWaits(body: string): string[] {
+	return sections(body, WAITING).flatMap(({ nodes }) => {
+		const found = nodes.filter((node) => node.type === "list").flatMap((list) => list.children);
+		if (found.length === 0) {
+			const text = oneLine(nodes.map(rendered).join(" "));
+			return text === "" ? [] : [text];
+		}
+		return found.flatMap((item) => {
+			if (/^\S+[ \t]+\[[xX]\] /.test(body.slice(...span(item)))) return [];
+			const parts = itemParts(item);
+			if (typeof parts[0] === "string") parts[0] = parts[0].replace(TASK, "");
+			const { wait } = readDraftWait({ line: item.position?.start.line ?? 1, parts });
+			return wait.party === MAINTAINER ? [oneLine(rendered(item)).replace(TASK, "")] : [];
+		});
+	});
+}
+
+/** `body` without its hand-back sections, which `quest pr ready` drops as it marks a draft ready. */
 export function withoutHandBack(body: string): string {
 	return patchPrBody(body, [{ op: "drop", section: WAITING }]).trimEnd();
 }
