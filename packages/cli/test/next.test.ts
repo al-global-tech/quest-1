@@ -12,16 +12,11 @@ import type { HostProbe } from "../src/ci/probe";
 import type { ClaimDependencies, Upstream } from "../src/pr/claims";
 import { hostList, type ProbedHost, probeFleet, rankFleet } from "../src/pr/fleet";
 import { logCompaction, saveLoop } from "../src/pr/loop";
-import {
-	gather,
-	type NextFacts,
-	nextAction,
-	nextLine,
-	type PullState,
-	plan as planned,
-	reporter,
-	rotation,
-} from "../src/pr/next";
+import { nextAction } from "../src/pr/next/action";
+import { reporter } from "../src/pr/next/checks";
+import { gather, type NextFacts, type PullState, rotation } from "../src/pr/next/gather";
+import { plan as planned } from "../src/pr/next/plan";
+import { nextLine } from "../src/pr/next/render";
 import { type Routine, type RoutinePull, routine } from "../src/pr/routine";
 import * as models from "../src/review/models";
 import { cacheRunawaySessions } from "../src/telemetry/health";
@@ -776,12 +771,13 @@ const starts = (docs: Doc[]) =>
 	plan(facts({ docs, claims: [] })).flatMap((item) => (item.action === "dispatch_start" ? [item] : []));
 
 test("each entry carries the command its session records, with the arm on the first alone", () => {
-	const docs = tree({ "a.md": "" });
+	// A path the writer A/B draws into its control arm.
+	const docs = tree({ "c.md": "" });
 	const listed = models.WRITERS.S;
 	expect(starts(docs)[0]!.models.map(({ routeCommand }) => routeCommand)).toEqual(
 		listed.map(
-			(each) =>
-				`quest records route --size S --harness ${each.harness} --model ${each.model} --effort ${each.effort} --role implementing`,
+			(each, i) =>
+				`quest records route --size S --harness ${each.harness} --model ${each.model} --effort ${each.effort} --role implementing${i === 0 ? " --arm A --cohort s-opus-effort-down" : ""}`,
 		),
 	);
 	spyOn(models, "questWriters").mockReturnValue({ role: "code", arm: "B", cohort: "s-try", models: listed });
@@ -827,7 +823,7 @@ function probed(host: string, given: Partial<HostProbe> & { load?: number; headr
 
 /** The first quest's fleet, ranked hosts by name and excluded ones with why. */
 function fleetOf(probes: ProbedHost[], body = "", size: Size = "S") {
-	const [item] = rankFleet(starts(tree({ "a.md": body }, size)), probes);
+	const [item] = rankFleet(starts(tree({ "c.md": body }, size)), probes);
 	const { ranked, excluded } = item!.fleet!;
 	return {
 		ranked,

@@ -56,7 +56,7 @@ fakes("each form of the command refuses the others' flags, and runs no reviewer"
 
 fakes("each disposition matches its exit code, and a refusal prints no JSON", async () => {
 	const s = setup();
-	const pull = { number: 7, body: "" };
+	const pull = { number: 11, body: "" };
 	const writes = onGitHub(s.repo, [pull]);
 	const json = async (...args: string[]) => {
 		const { code, stdout } = await quest("--root", s.repo, "review", ...args, "--json");
@@ -66,7 +66,7 @@ fakes("each disposition matches its exit code, and a refusal prints no JSON", as
 		code: 0,
 		disposition: "respond",
 		recordError: null,
-		record: { url: "https://github.com/acme/widget/pull/7" },
+		record: { url: "https://github.com/acme/widget/pull/11" },
 		next: expect.stringMatching(/^next respond: /),
 	});
 
@@ -89,7 +89,7 @@ fakes("each disposition matches its exit code, and a refusal prints no JSON", as
 
 fakes("the build a PR changes reviews it without an attestation", async () => {
 	const s = setup();
-	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+	const writes = onGitHub(s.repo, [{ number: 11, body: "" }]);
 	stubEnv("FAKE_REPLY", PASS);
 	const own = await questFrom([join(s.repo, "src/lib.ts")], "--root", s.repo, "review", "--json");
 	expect(own.code).toBe(UNRECORDED);
@@ -104,7 +104,7 @@ fakes("the build a PR changes reviews it without an attestation", async () => {
 
 fakes("a stalled review asks for the maintainer even where GitHub attests no round", async () => {
 	const s = setup();
-	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+	const writes = onGitHub(s.repo, [{ number: 11, body: "" }]);
 	writes.pushAccess["acme/widget"] = false;
 	stubEnv("FAKE_DISPOSITION", "open");
 	const responses = join(s.repo, ".tmp", "responses.md");
@@ -123,7 +123,7 @@ fakes("a stalled review asks for the maintainer even where GitHub attests no rou
 
 fakes("a round is saved before GitHub hears of it, so a run that fails to record it repeats it for free", async () => {
 	const s = setup();
-	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+	const writes = onGitHub(s.repo, [{ number: 11, body: "" }]);
 	stubEnv("FAKE_REPLY", PASS);
 	const dir = join(s.repo, ".git", "quest", "review");
 	const saved = () =>
@@ -162,12 +162,12 @@ fakes("a round is saved before GitHub hears of it, so a run that fails to record
 	});
 	expect(reviewed(s.calls().slice(calls))).toEqual([]);
 	expect(writes.statuses.map(({ state }) => state)).toEqual(["success"]);
-	expect(saved()).toMatchObject([{ sessions: [{ posted: { number: 7 } }, { posted: { number: 7 } }] }]);
+	expect(saved()).toMatchObject([{ sessions: [{ posted: { number: 11 } }, { posted: { number: 11 } }] }]);
 });
 
 fakes("an acceptance GitHub does not attest leaves its findings open", async () => {
 	const s = setup();
-	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+	const writes = onGitHub(s.repo, [{ number: 11, body: "" }]);
 	expect((await quest("--root", s.repo, "review")).code).toBe(0);
 	const file = sessionFile(join(s.repo, ".git"), "feature");
 	const saved = readFileSync(file, "utf8");
@@ -192,7 +192,7 @@ fakes("an acceptance GitHub does not attest leaves its findings open", async () 
 
 fakes("an audit reads a range in a private checkout and leaves no session, ref, or status", async () => {
 	const s = setup();
-	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+	const writes = onGitHub(s.repo, [{ number: 11, body: "" }]);
 	const { repo } = s;
 	const base = git(repo, "rev-parse", "main");
 	const head = git(repo, "rev-parse", "feature");

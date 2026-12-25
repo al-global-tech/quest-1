@@ -16,7 +16,7 @@
 
 import { dirname } from "node:path";
 import { SIZES, type Size } from "@kixel-ai/quest-core/doc";
-import { CLAUDE_ASK, drawExperiment } from "@kixel-ai/quest-core/experiments";
+import { drawExperiment, REVIEW_M_SINGLE_OPUS } from "@kixel-ai/quest-core/experiments";
 import type { Routing } from "@kixel-ai/quest-core/record";
 import type { FindingOutcome } from "@kixel-ai/quest-core/reviews";
 import { securityFinding } from "@kixel-ai/quest-github/review-trust";
@@ -41,7 +41,6 @@ import { seating } from "./lineup";
 import { fill, higher, type ReviewModel, reviewLadder } from "./models";
 import { copyOf, dropped, findingRef, mergeOutcomes, remembered, same, settledOutcomes, tallied } from "./outcomes";
 import { BODY_LIMIT, contributorPrompt } from "./prompt";
-import type { Opening } from "./round";
 import {
 	matchesSeat,
 	type Open,
@@ -232,8 +231,8 @@ export async function runReviewEngine(
 			"the branch's review from before its PR opened is not one this head continues; pass --responses to continue it, or --new to start over",
 		);
 	// A PR's own build judges itself and records nothing, so no other host's level holds it.
-	const posted = checked && !options.own ? await deps.level?.(checked) : undefined;
-	const floor = higher(prior?.floor.level ?? SIZES[0], posted ?? SIZES[0]);
+	const posted = checked && !options.own ? await deps.floor?.(checked) : undefined;
+	const floor = higher(prior?.floor.level ?? SIZES[0], posted?.level ?? SIZES[0]);
 	const floorPull = pull ?? prior?.floor.pull;
 	const sessions = options.fresh || prior === undefined ? [] : prior.sessions;
 	// The last run numbered each session's findings after those of the sessions before it.
@@ -267,11 +266,21 @@ export async function runReviewEngine(
 
 	const { files, rules, guarded, docsOnly } = baseRules(root, baseSha, mergeBase, head);
 	const both = contributor !== null || guarded;
+	/** The PR's arm of the single-seat pilot at level `at`, or null when it is not enrolled. */
+	const drawn = (at: Size) =>
+		drawKey !== undefined && writerPR && !both && !docsOnly && REVIEW_M_SINGLE_OPUS.sizes.some((size) => size === at)
+			? drawExperiment(REVIEW_M_SINGLE_OPUS, drawKey)
+			: null;
+	// A PR two seats already reviewed, as before the pilot or while guarded, keeps both whatever its arm.
+	const twoSeats = posted?.twoSeats === true || (prior?.sessions.some(({ seat }) => seat !== undefined) ?? false);
+	const single = (at: Size) => docsOnly || (!twoSeats && drawn(at) === "B");
+
+	let level = levelAt(sized.size);
+	const arm = drawn(level);
 
 	// Accepting runs no reviewer, so it picks none. Otherwise the flags and missing `--responses` are
 	// checked before any reviewer starts.
-	if (options.accept === undefined)
-		plan(fill(seating(levelAt(sized.size), options, both, docsOnly).ladder, () => true));
+	if (options.accept === undefined) plan(fill(seating(level, options, both, single(level)).ladder, () => true));
 
 	// Digests of content only, so a base that moved without changing them restates nothing.
 	const given = {
@@ -338,7 +347,6 @@ export async function runReviewEngine(
 			: prior?.continuedFrom;
 	let replay: ReviewResult["moved"];
 	// An acceptance takes its rounds' size instead.
-	let level = levelAt(sized.size);
 	const state = (
 		kept: Session[],
 		tallies: Tally[],
@@ -415,7 +423,7 @@ export async function runReviewEngine(
 			(max, each) => (SIZES.indexOf(each.size) > SIZES.indexOf(max.size) ? each : max),
 		);
 		level = levelAt(acceptSized.size);
-		const required = reviewLadder(level, both, docsOnly).seats;
+		const required = reviewLadder(level, both, single(level)).seats;
 		// Levels can seat as many, so only the level each round ran at shows a higher rung, as after a resize or a lone
 		// run that raised the floor, never reviewed the head with that seat.
 		const below = accepting
@@ -484,8 +492,8 @@ export async function runReviewEngine(
 		};
 	}
 
-	const lineup = seating(level, options, both, docsOnly);
-	const required = reviewLadder(level, both, docsOnly).seats;
+	const lineup = seating(level, options, both, single(level));
+	const required = reviewLadder(level, both, single(level)).seats;
 	const skipped: Skip[] = [];
 	const messages: string[] = [];
 	const failed = (entry: ReviewModel) => down.get(entry.harness) ?? passedOver.get(canonicalModel(entry.model));
@@ -508,14 +516,12 @@ export async function runReviewEngine(
 	};
 	// A seat's routing names the level whose ladder seated it, and passes over each model ranked above it that could not
 	// run for a reason a record names.
-	const routing = (entry: ReviewModel, opening: Opening): Routing => ({
+	const routing = (entry: ReviewModel): Routing => ({
 		size: level,
 		picked: { harness: entry.harness, model: entry.model, effort: entry.effort },
 		arm: null,
 		cohort: null,
-		...(drawKey &&
-			entry.harness === "claude" &&
-			"full" in opening && { experiments: { [CLAUDE_ASK.id]: drawExperiment(CLAUDE_ASK, drawKey) } }),
+		...(arm !== null && { experiments: { [REVIEW_M_SINGLE_OPUS.id]: arm } }),
 		passed: order.slice(0, Math.max(0, order.indexOf(entry))).flatMap((each) => {
 			const reason = passedReason(failed(each));
 			return reason === null ? [] : [{ harness: each.harness, model: each.model, effort: each.effort, reason }];

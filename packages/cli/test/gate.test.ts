@@ -14,11 +14,11 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { constants, hostname } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { parseHostLogEntry } from "@kixel-ai/quest-core/host-metrics";
-import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
+import { stubEnv, stubGlobal, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
 import { admission } from "../src/ci/admission";
 import { repeated, worktree } from "../src/ci/failures";
 import {
@@ -44,6 +44,7 @@ import { readWaits } from "../src/pr/waits";
 import { type Cancellation, type GroupProbe, signalGroup, statProcess } from "../src/sys/interrupt";
 import {
 	alive,
+	CANCEL_GRACE,
 	currentOwner,
 	job,
 	reap,
@@ -274,12 +275,42 @@ test("a state directory broken for another reason than a sandbox fails the gate"
 	expect(() => testLine(undefined, state)).toThrow();
 });
 
-test.skipIf(process.platform === "win32")("a user manager that never answers cannot hang the stop of a scope", () => {
-	const bin = tempDir();
-	writeFileSync(join(bin, "systemctl"), "#!/bin/sh\nexec sleep 600\n");
-	chmodSync(join(bin, "systemctl"), 0o755);
-	stubEnv("PATH", `${bin}:${process.env.PATH}`);
-	expect(() => stopScope("quest-gate-x.scope", 100)).toThrow("cannot confirm that quest-gate-x.scope stopped");
+/** A slice's cgroup directory with these scopes in it, each still holding processes or not. */
+function slice(scopes: Record<string, boolean>) {
+	const directory = tempDir();
+	for (const [name, populated] of Object.entries(scopes)) {
+		mkdirSync(join(directory, name));
+		writeFileSync(join(directory, name, "cgroup.kill"), "");
+		writeFileSync(join(directory, name, "cgroup.events"), `populated ${Number(populated)}\nfrozen 0\n`);
+	}
+	const killed = () => Object.keys(scopes).filter((name) => readFileSync(join(directory, name, "cgroup.kill"), "utf8"));
+	return { directory, killed };
+}
+
+test("stopping a scope kills it and those nested in it at any depth, but no other", () => {
+	const nested = ["quest-gate-a.scope", "quest-gate-a-1.scope", "quest-gate-a-1-2.scope"];
+	const { directory, killed } = slice(
+		Object.fromEntries([...nested, "quest-gate-ab.scope", "quest-gate-b.scope"].map((name) => [name, false])),
+	);
+	stopScope(join(directory, nested[1]!));
+	expect(killed()).toEqual(nested.slice(1));
+	stopScope(join(directory, nested[0]!));
+	expect(killed()).toEqual(nested);
+});
+
+test("a scope systemd already removed is stopped, and those nested in it are still killed", () => {
+	const { directory, killed } = slice({ "quest-gate-a-1.scope": false });
+	stopScope(join(directory, "quest-gate-a.scope"));
+	expect(killed()).toEqual(["quest-gate-a-1.scope"]);
+	expect(() => stopScope(join(directory, "missing", "quest-gate-a.scope"))).toThrow(/cannot confirm .* ENOENT/);
+});
+
+test("a scope that keeps its processes, or one nested in it, fails the stop", () => {
+	const { directory } = slice({ "quest-gate-a.scope": false, "quest-gate-a-1.scope": true });
+	expect(() => stopScope(join(directory, "quest-gate-a-1.scope"), 0)).toThrow("cannot confirm that");
+	expect(() => stopScope(join(directory, "quest-gate-a.scope"), 0)).toThrow(
+		"quest-gate-a-1.scope still holds processes",
+	);
 });
 
 test.if(REFUSES)("a line in a state directory that cannot be written is shared under TMPDIR, saying so once", () => {
@@ -455,6 +486,28 @@ test.if(process.platform === "linux")("a gated command's piped output blocks", (
 function stopped(pid: number): boolean {
 	const ps = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" });
 	return ps.status !== 0 || ps.stdout.trim().startsWith("Z");
+}
+
+const HOUR = 3_600_000;
+
+/** Keeps timers of these delays from firing on their own, so the test fires them in the order it checks. */
+function holdTimers(...delays: number[]) {
+	const held = new Map<number, () => void>();
+	const arm = globalThis.setTimeout;
+	const hold = (callback: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
+		if (delay === undefined || !delays.includes(delay)) return arm(callback, delay, ...args);
+		held.set(delay, () => callback(...args));
+		return arm(() => {}, 0);
+	};
+	stubGlobal("setTimeout", hold);
+	return {
+		armed: (delay: number) => held.has(delay),
+		fire: (delay: number) => {
+			const callback = held.get(delay);
+			if (callback === undefined) throw new Error(`no timer of ${delay} ms is armed`);
+			callback();
+		},
+	};
 }
 
 /** Polls until done; the test's wall bound catches a wait that never ends. */
@@ -704,11 +757,48 @@ describe.skipIf(process.platform === "win32")("an outermost gate owning a proces
 	});
 });
 
+/** Leaves this process a user bus that fails every call. */
+function brokenBus() {
+	const bin = tempDir();
+	writeFileSync(join(bin, "systemctl"), "#!/bin/sh\nexit 1\n");
+	chmodSync(join(bin, "systemctl"), 0o755);
+	stubEnv("PATH", `${bin}:${process.env.PATH}`);
+}
+
 describe.if(process.platform === "linux")("a systemd scope", () => {
 	test("also stops a descendant that left its process group", async () => {
 		const { command, pid } = descendant(tempDir(), "exit 3", { leave: true });
-		expect(await supervise(command, process.env, cancellation().cancel, { unit: scopeUnit() })).toBe(3);
+		const unit = scopeUnit()!;
+		// Its teardown never asks the user bus, which a busy host may leave unanswered.
+		brokenBus();
+		expect(await supervise(command, process.env, cancellation().cancel, { unit })).toBe(3);
 		expect(stopped(pid())).toBe(true);
+	});
+
+	test("also stops the scopes of nested gates its command left running", async () => {
+		const dir = tempDir();
+		const ready = join(dir, "ready");
+		spawnSync("mkfifo", [ready]);
+		const leaf = join(dir, "leaf.sh");
+		writeFileSync(leaf, `echo $$ > ${quote(ready)}; exec sleep 1000`);
+		const gate = [process.execPath, config, bin, "gate"];
+		const inner = [...gate, ...gate, "/bin/sh", leaf].map(quote).join(" ");
+		const pid = join(dir, "pid");
+		const script = `${inner} & read -r pid < ${quote(ready)}; echo $pid > ${quote(pid)}; exit 3`;
+		const command = ["/bin/sh", "-c", script];
+		const unit = scopeUnit()!;
+		const env = { ...process.env, QUEST_GATE_ADMITTED: "1" };
+		expect(await supervise(command, env, cancellation().cancel, { unit })).toBe(3);
+		expect(stopped(Number(readFileSync(pid, "utf8")))).toBe(true);
+	});
+
+	test.each([
+		["exit 7", "exited with status 7"],
+		["kill -KILL $$", "was killed by SIGKILL"],
+	])("that cannot be confirmed stopped after `%s` fails naming that end", async (script, ended) => {
+		const unit = join(tempDir(), "missing", basename(scopeUnit()!));
+		const result = supervise(["/bin/sh", "-c", script], process.env, cancellation().cancel, { unit });
+		await expect(result).rejects.toThrow(new RegExp(`^cannot confirm that .*; the command itself ${ended}$`));
 	});
 
 	test("outlives a killed gate only until the next one reads the line", async () => {
@@ -723,6 +813,8 @@ describe.if(process.platform === "linux")("a systemd scope", () => {
 		child.kill("SIGKILL");
 		await once(child, "exit");
 		expect(stopped(pid)).toBe(false);
+		// The ticket alone tells the reader where the scope is.
+		brokenBus();
 		expect(numbers(testLine(undefined, state))).toEqual([]);
 		expect(stopped(pid)).toBe(true);
 	});
@@ -730,23 +822,21 @@ describe.if(process.platform === "linux")("a systemd scope", () => {
 
 describe.skipIf(process.platform === "win32")("a gate's own cancellation", () => {
 	test("at its deadline, stops a descendant that ignores SIGTERM once its grace ends", async () => {
-		const dir = tempDir();
-		const { stdout, status } = spawnSync(
-			process.execPath,
-			[
-				config,
-				bin,
-				"gate",
-				"--timeout",
-				"300ms",
-				"/bin/sh",
-				"-c",
-				`sh -c 'trap "" TERM; echo $$; sleep 1000; sleep 1000' & wait`,
-			],
-			{ encoding: "utf8", env: { ...process.env, QUEST_GATE_ADMITTED: "1", XDG_STATE_HOME: dir } },
-		);
-		expect(status).toBe(124);
-		expect(stopped(Number(stdout))).toBe(true);
+		stubEnv("QUEST_GATE_ADMITTED", "1");
+		const ready = join(tempDir(), "ready");
+		const started = pipeReceipt(ready);
+		const leaf = `sh -c 'trap "" TERM; echo $$ > "$0"; sleep 1000; sleep 1000' ${quote(ready)} & wait`;
+		const timers = holdTimers(HOUR, CANCEL_GRACE);
+		const out = { stdout: () => {}, stderr: () => {} };
+		const result = main(["gate", "--timeout", "1h", "/bin/sh", "-c", leaf], out);
+		const pid = Number(await started);
+		expect(Number.isInteger(pid) && pid > 0).toBe(true);
+		expect(timers.armed(CANCEL_GRACE)).toBe(false);
+		timers.fire(HOUR);
+		expect(stopped(pid)).toBe(false);
+		timers.fire(CANCEL_GRACE);
+		expect(await result).toBe(124);
+		expect(stopped(pid)).toBe(true);
 	});
 
 	test("once its parent exits, stops the command", async () => {
@@ -1079,16 +1169,21 @@ test.skipIf(process.platform === "win32")(
 	async () => {
 		outermost();
 		stubEnv("CLAUDE_CODE_SESSION_ID", "s1");
-		const host = testHost({ available: 0 });
+		const timers = holdTimers(HOUR);
+		// Whether the deadline ran at each look for free memory, which the third finds.
+		const armed: boolean[] = [];
+		const host = testHost();
+		host.memory = () => {
+			armed.push(timers.armed(HOUR));
+			return { total: 64 * GiB, available: armed.length < 3 ? 0 : Infinity };
+		};
 		const line = new Line("commands");
 		const before = Date.now();
-		// Memory frees only after a wait longer than the deadline, which must not count it.
-		setTimeout(() => {
-			host.available = Infinity;
-		}, 400);
 		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		try {
-			expect(await gate(["just", "--version"], { host, timeout: 300 })).toBe(0);
+			expect(await gate(["just", "--version"], { host, timeout: HOUR })).toBe(0);
+			expect(armed).toEqual([false, false, false]);
+			expect(timers.armed(HOUR)).toBe(true);
 			expect(stderr.mock.calls.map(([text]) => text)).toEqual([
 				"quest gate: waiting for free memory (0 waiting ahead, 0 running)\n",
 			]);
@@ -1106,7 +1201,7 @@ test.skipIf(process.platform === "win32")(
 			directory: process.cwd(),
 			waited: { load: 0, queue: 0 },
 		});
-		expect(logged.waited!.memory).toBeGreaterThanOrEqual(400);
+		expect(logged.waited!.memory).toBeGreaterThan(0);
 		const times = [before, Date.parse(logged.start), Date.parse(logged.admitted!), Date.parse(logged.end)];
 		expect(times).toEqual([...times].sort((a, b) => a - b));
 	},

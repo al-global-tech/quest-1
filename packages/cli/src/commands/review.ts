@@ -39,7 +39,7 @@ import {
 } from "../review/record";
 import { auditLines, conclusion, disposition, roundLines } from "../review/report";
 import { review } from "../review/review";
-import { postedLevel } from "../review/size";
+import { postedFloor } from "../review/size";
 import { flagged, round, type Started, tally, unneeded } from "../review/types";
 import { cancelled, interrupts, requested } from "../sys/interrupt";
 import { reviewedPull } from "../telemetry/pr-state";
@@ -118,9 +118,8 @@ export function registerModels(cli: Cli): void {
 		.summary("Print the harnesses, models, and efforts for a role and size, ranked")
 		.description(
 			"Print the ranked entries for a role and size, the same for every repository unless its AGENTS.md " +
-				"names others. A quest runs on the first code entry that can run. The first review entry that " +
-				"can run reviews an XS or S PR; the first two review a larger one, a contributor's, or one that changes " +
-				"workflows, actions, or CODEOWNERS. --arm with --cohort prints a writer A/B arm's entry at the " +
+				"names others. A quest runs on the first code entry that can run. Review entries fill the " +
+				"seats of a PR in order; `quest review --help` says how many it has. --arm with --cohort prints a writer A/B arm's entry at the " +
 				"size its cohort enrolls, and refuses an ended cohort.\n\n" +
 				"Prints harness, model, and effort per line, tab-separated; `quest schema models` " +
 				"prints the fields of --json. --route prints each entry's `quest records route` command instead, for the " +
@@ -264,7 +263,7 @@ async function runReview(cli: Cli, options: RunOptions, signal: AbortSignal): Pr
 				env: process.env,
 				warn,
 				models: (dir, base, branch) => pullModels(dir, base, branch, github),
-				level: async (pull) => postedLevel(await reviewedPull(pull, { env: process.env, fetch, warn })),
+				floor: async (pull) => postedFloor(await reviewedPull(pull, { env: process.env, fetch, warn })),
 				// Check where the review can be recorded before a reviewer spends a round.
 				posting: own ? undefined : (dir, base, branch, baseSha) => requirePosting(dir, base, branch, baseSha, github),
 				// Keep checkout-only runs possible without a forge login.
@@ -367,8 +366,8 @@ export function registerReview(cli: Cli): void {
 		.description(
 			"Review the committed, pushed branch, or the open GitHub PR named without checking it out here, against its base, " +
 				"read-only, and set the result as " +
-				"the head's quest review commit status. An XS or S PR, or one that changes only quests or Markdown but no agent instructions, " +
-				"seats one reviewer. A larger one, a contributor's, " +
+				"the head's quest review commit status. An XS or S PR, one that changes only quests or Markdown but no agent instructions, " +
+				"or a drawn quarter of M PRs seats one reviewer. A larger one, a contributor's, " +
 				"or one that changes workflows, actions, or CODEOWNERS seats two of different families; " +
 				"`quest models <size> --role review` prints them, and `quest gate admit --probe` whether each can run here. " +
 				"Run an installed quest: a PR's own build reviews " +

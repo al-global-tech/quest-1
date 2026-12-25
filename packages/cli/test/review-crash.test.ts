@@ -39,7 +39,7 @@ fakes.each(["claude", "codex"] as const)(
 	"when %s fails after the other seat finished, only it runs again",
 	async (fails) => {
 		const s = setup();
-		const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+		const writes = onGitHub(s.repo, [{ number: 11, body: "" }]);
 		stubEnv("FAKE_REPLY", PASS);
 		const other = fails === "claude" ? "codex" : "claude";
 		const restore = intercept(
@@ -74,7 +74,7 @@ fakes.each(["claude", "codex"] as const)(
 
 fakes("a seat stopped mid-turn by its sibling's failure keeps nothing, and both run again", async () => {
 	const s = setup();
-	onGitHub(s.repo, [{ number: 7, body: "" }]);
+	onGitHub(s.repo, [{ number: 11, body: "" }]);
 	stubEnv("FAKE_REPLY", PASS);
 	const fifo = join(s.bin, "..", "turn");
 	execFileSync("mkfifo", [fifo]);
@@ -95,7 +95,7 @@ fakes("a seat stopped mid-turn by its sibling's failure keeps nothing, and both 
 
 fakes("a checkpoint counts only for the head it read, and never under --new", async () => {
 	const s = setup();
-	onGitHub(s.repo, [{ number: 7, body: "" }]);
+	onGitHub(s.repo, [{ number: 11, body: "" }]);
 	stubEnv("FAKE_REPLY", PASS);
 	const fail = () =>
 		intercept(s, "codex", `until ls "${store(s)}"/*.seats.json >/dev/null 2>&1; do sleep 0.01; done; exit 1`);
@@ -116,7 +116,7 @@ fakes("a checkpoint counts only for the head it read, and never under --new", as
 
 fakes("reviews of one PR take turns, the later repeating the round it waited for", async () => {
 	const s = setup();
-	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+	const writes = onGitHub(s.repo, [{ number: 11, body: "" }]);
 	stubEnv("FAKE_REPLY", PASS);
 	const fifo = join(s.bin, "..", "held");
 	execFileSync("mkfifo", [fifo]);
@@ -151,7 +151,7 @@ fakes("reviews of one PR take turns, the later repeating the round it waited for
 
 fakes("a review refuses changes made while it waited its turn, before any reviewer runs", async () => {
 	const s = setup();
-	onGitHub(s.repo, [{ number: 7, body: "" }]);
+	onGitHub(s.repo, [{ number: 11, body: "" }]);
 	mkdirSync(store(s), { recursive: true });
 	const lock = `${sessionFile(join(s.repo, ".git"), "feature")}.lock`;
 	const token = acquire(lock, "the review");
@@ -247,7 +247,7 @@ fakes("a killed review's checkout, refs, and lock are reaped by the next one, an
 
 fakes("a 403 without a content policy passes its model over, naming the refusal without its credentials", async () => {
 	const s = setup();
-	onGitHub(s.repo, [{ number: 7, body: "" }]);
+	onGitHub(s.repo, [{ number: 11, body: "" }]);
 	stubEnv("FAKE_CODEX_REPLY", JSON.stringify({ ...JSON.parse(PASS), reviewed: true }));
 	stubEnv(
 		"FAKE_REVIEW_RESULT",
