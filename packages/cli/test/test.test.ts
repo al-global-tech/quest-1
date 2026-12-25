@@ -19,21 +19,21 @@ import {
 import { constants } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { readJunit } from "@kixel-ai/quest-core/ci-reports";
+import { REFERENCE_LINE } from "@kixel-ai/quest-core/init";
 import {
 	parseTaskLookup,
 	parseTaskUpload,
-	REFERENCE_LINE,
-	readJunit,
 	type TaskResult,
 	type TaskUnit,
 	type TaskVisibility,
-	unitNameSegment,
-} from "@kixel-ai/quest-core";
+} from "@kixel-ai/quest-protocol/task-cache";
+import { unitNameSegment } from "@kixel-ai/quest-protocol/unit-name";
 import { waitFor } from "@kixel-ai/quest-test-support/stubs";
 import { resolveBase } from "../src/ci/changed";
 import type { gate } from "../src/ci/gate";
 import { DEV_SHELL_ENV_SCHEMA_VERSION, nixSystem } from "../src/ci/task-cache";
-import { manifestProblems, nativeOs, test as questTest, type TestOptions } from "../src/ci/test";
+import { manifestProblems, nativeOs, queryOutput, test as questTest, type TestOptions } from "../src/ci/test";
 import { main } from "../src/main";
 import { follow, requested, signalGroup } from "../src/sys/interrupt";
 import { pathExecutable } from "../src/sys/program";
@@ -41,7 +41,7 @@ import { supervise } from "../src/sys/supervise";
 import { writeObject } from "../src/sys/user-config";
 import { hostLogsPass } from "../src/telemetry/host-logs";
 import { reportProblem } from "../src/telemetry/reports";
-import { CACHED_FLAKE, INTERRUPTS, initRepository, onTerminal, tempDir } from "./fixture";
+import { CACHED_FLAKE, described, INTERRUPTS, initRepository, onTerminal, tempDir } from "./fixture";
 import { jsFiles } from "./js-fixture";
 
 // The stubs are shell scripts.
@@ -537,7 +537,7 @@ test.if(posix)("query prints one matrix entry per task and operating system and 
 	});
 	const out = await runIn(dir, { tier: "gate", all: true, query: true, os: ["linux", "macos"] });
 	expect(out.code).toBe(0);
-	expect(JSON.parse(out.stdout)).toEqual({
+	expect(described(queryOutput, JSON.parse(out.stdout))).toEqual({
 		include: [
 			{
 				task: "build",
@@ -2944,7 +2944,8 @@ test.if(posix)("skip leaves a task out of a run and of a query", async () => {
 	const run = await cli("--no-cache", "--all", "--skip", "rs", "--skip", "lint");
 	expect(ran(run), run.stderr).toEqual(["app  | app", "prep | prep"]);
 	const query = await cli("--all", "--skip", "rs", "--query", "--os", "linux", "--os", "macos");
-	const names = JSON.parse(query.stdout).include.map(({ task, os }: { task: string; os: string }) => `${os} ${task}`);
+	const { include } = described(queryOutput, JSON.parse(query.stdout));
+	const names = include.map(({ task, os }: { task: string; os: string }) => `${os} ${task}`);
 	expect(names).toEqual(["linux", "macos"].flatMap((os) => ["prep", "app", "lint"].map((task) => `${os} ${task}`)));
 	for (const [args, message] of [
 		[["--skip", "nope"], "declares no test or setup step named nope"],
@@ -3220,17 +3221,24 @@ test.if(posix)(
 );
 
 test.if(posix)("a package whose locked packages change while it runs records no pass", async () => {
+	const env = { XDG_CACHE_HOME: tempDir() };
+	const passes = join(env.XDG_CACHE_HOME, "quest", "tasks");
 	const dir = repository({
 		"flake.nix": "{}",
 		...jsWorkspaceFiles(),
 		"packages/a/src/index.ts": "",
 		"packages/b/src/index.ts": "",
 		"packages/c/src/index.ts": "",
-		// An install meanwhile, which bumps b's lock package without touching any manifest, from b's own run.
-		"quest.toml":
-			'[tests.test]\ntier = "pr"\nworkspace = "js"\nrun = "[ \\"$QUEST_UNITS\\" != b ] || { sed -i.bak s/left-pad@1.0.0/left-pad@1.0.1/g bun.lock && rm bun.lock.bak; }"\n',
+		// An install meanwhile, which bumps b's lock package without touching any manifest, from b's own run. It
+		// waits for the passes of @s/a and c, whose own checks would otherwise read bun.lock as sed replaces it.
+		"run.sh": [
+			'[ "$QUEST_UNITS" = b ] || exit 0',
+			`while [ "$(ls ${quote(passes)} 2>/dev/null | grep -cE '^[0-9a-f]{64}$')" -lt 2 ]; do sleep 0.01; done`,
+			"sed -i.bak s/left-pad@1.0.0/left-pad@1.0.1/g bun.lock && rm bun.lock.bak",
+			"",
+		].join("\n"),
+		"quest.toml": '[tests.test]\ntier = "pr"\nrun = "bash run.sh"\nworkspace = "js"\n',
 	});
-	const env = { XDG_CACHE_HOME: tempDir() };
 	const out = await runIn(dir, { all: true, cache: true }, env);
 	expect(out.code, out.stderr).toBe(0);
 	expect(out.stderr).toContain("quest: test:b is not cached, since its locked packages changed while it ran\n");

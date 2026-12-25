@@ -1,17 +1,16 @@
 // Reading who holds a PR: its `quest:*` labels, the events that added them, and a draft its starter still holds.
 // Taking and releasing holds stays in the CLI.
+
+import type { HoldFact, PullRequest, StarterHold } from "@kixel-ai/quest-core/forge";
 import {
 	ACTIVE_LABEL,
 	AWAITING_PICK_LABEL,
 	type HeldPull,
 	type HoldEnds,
-	type HoldFact,
-	handedBack,
 	isHoldLabel,
 	latestHold,
-	type PullRequest,
-	type StarterHold,
-} from "@kixel-ai/quest-core";
+} from "@kixel-ai/quest-core/hold";
+import { handedBack } from "@kixel-ai/quest-core/pr-body";
 import { eachPull } from "./batch";
 import {
 	array,
@@ -90,9 +89,10 @@ export interface Snapshot {
 	held: HeldPull | null;
 }
 
-/** The PR head a hold read saw, its holds, and its starter's hold on a draft not handed back. */
+/** The PR head a hold read saw, whether it awaits a pick, its holds, and its starter's hold on a draft not handed back. */
 interface HoldReport {
 	head: string;
+	awaitingPick: boolean;
 	holds: HoldFact[];
 	starter: StarterHold | null;
 	/** The hold itself, for {@link abandoned}. */
@@ -221,6 +221,7 @@ export async function readHoldStatus(
 	}
 	return {
 		head: snapshot.head,
+		awaitingPick: snapshot.awaitingPick,
 		holds,
 		starter: starterHeld(snapshot)
 			? {

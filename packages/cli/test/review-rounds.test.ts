@@ -2,7 +2,8 @@ import { afterEach, expect } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type PostedRound, parseReviews, type Size } from "@kixel-ai/quest-core";
+import type { Size } from "@kixel-ai/quest-core/doc";
+import { type PostedRound, parseReviews } from "@kixel-ai/quest-core/reviews";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { passed } from "../src/review/record";
 import { review } from "../src/review/review";
@@ -968,15 +969,24 @@ fakes("accepting a level XL head's findings refuses a lower level's rounds", asy
 	}
 });
 
-fakes("open findings hold a head for as many rounds as they take, with no lock", async () => {
+fakes("open findings escalate once they stall, with no lock, until a writer comments", async () => {
 	const { repo } = setup();
-	onGitHub(repo, [{ number: 7, body: "" }]);
+	const github = onGitHub(repo, [{ number: 7, body: "" }]);
 	try {
 		expect((await quest("--root", repo, "review")).code).toBe(0);
 		write(repo, ".tmp/responses.md", "1. The fix is in src/lib.ts.\n2. The fix is in src/lib.ts.\n");
 		stubEnv("FAKE_DISPOSITION", "open");
 		stubEnv("FAKE_REPLY", JSON.stringify({ score: 6, rationale: "Needs work.", findings: [] }));
-		for (const round of [2, 3, 4, 5, 6]) {
+		for (const round of [2, 3, 4, 5, 6, 7]) {
+			// The maintainer answers after round 4, so rounds 5 and 6 carry the findings twice again.
+			if (round === 5)
+				github.comments.push({
+					body: "Keep going.",
+					user: { login: "acme", type: "User" },
+					author_association: "OWNER",
+					created_at: new Date().toISOString(),
+				});
+			const stalled = [3, 4, 6, 7].includes(round);
 			const result = await quest(
 				...["--root", repo, "review", "--json", "--responses", join(repo, ".tmp", "responses.md")],
 			);
@@ -984,9 +994,20 @@ fakes("open findings hold a head for as many rounds as they take, with no lock",
 			expect(JSON.parse(result.stdout)).toMatchObject({
 				rounds: [{ round, findings: [{}, {}] }],
 				unneeded: { harness: "codex" },
-				next: expect.stringMatching(/^next respond: /),
+				stalled,
+				stallReason: stalled ? expect.stringContaining("stayed open") : null,
+				next: expect.stringMatching(stalled ? /^next escalate: .*ask the maintainer/ : /^next respond: /),
 			});
 		}
+		expect(github.statuses.every(({ state }) => state === "failure")).toBe(true);
+		// An acceptance answers the stall too.
+		const accepted = await asked("--root", repo, "review", "--accept", "Fine.");
+		expect(accepted.code, accepted.stderr).toBe(0);
+		const after = await quest(
+			...["--root", repo, "review", "--json", "--responses", join(repo, ".tmp", "responses.md")],
+		);
+		expect(after.code, after.stderr).toBe(0);
+		expect(JSON.parse(after.stdout)).toMatchObject({ stalled: false, rounds: [{ findings: [{}, {}] }] });
 	} finally {
 		unstubAllGlobals();
 	}

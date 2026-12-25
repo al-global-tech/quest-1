@@ -3,37 +3,29 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import {
-	ARMS,
 	ancestors,
-	type Blocker,
-	blockers,
-	check,
 	type Doc,
-	formatFinding,
-	gating,
 	hostMismatch,
 	hosts,
 	hostsNamed,
-	InputError,
-	label,
-	lookup,
-	onMaintainer,
 	QUEST_ROLES,
 	questBranch,
-	type RankedQuest,
-	Refusal,
-	rankedQuest,
-	ready,
-	renderBlocker,
 	SIZES,
 	size,
-	standingWaits,
+} from "@kixel-ai/quest-core/doc";
+import { InputError, Refusal } from "@kixel-ai/quest-core/forge";
+import { type Blocker, blockers, label, lookup, ready, renderBlocker } from "@kixel-ai/quest-core/ready";
+import { ARMS } from "@kixel-ai/quest-core/record";
+import { check, formatFinding } from "@kixel-ai/quest-core/rules";
+import {
+	gating,
+	type RankedQuest,
+	rankedQuest,
 	unblocked,
 	waiting,
 	waitingQuest,
-	waitLine,
-	waits,
-} from "@kixel-ai/quest-core";
+} from "@kixel-ai/quest-core/unblocked";
+import { onMaintainer, standingWaits, waitLine, waits } from "@kixel-ai/quest-core/waiting";
 import { s } from "@kixel-ai/quest-protocol/schema";
 import { Option } from "commander";
 import { localHost } from "../ci/probe";
@@ -43,8 +35,11 @@ import { hostList, probeFleet, rankFleet } from "../pr/fleet";
 import { parsePull } from "../pr/github";
 import { landed } from "../pr/landed";
 import { checkedWaiting, evidenceColumn } from "../pr/liveness";
-import { clearLoop, currentSession, parseLoop, readLoop, saveLoop, takeLoop } from "../pr/loop";
-import { gather, nextAction, nextLine, plan, rotation } from "../pr/next";
+import { clearLoop, currentSession, loopOutput, parseLoop, readLoop, saveLoop, takeLoop } from "../pr/loop";
+import { nextAction } from "../pr/next/action";
+import { gather, rotation } from "../pr/next/gather";
+import { plan } from "../pr/next/plan";
+import { nextLine } from "../pr/next/render";
 import { notUpstream, releaseQuest, skipped, startQuest } from "../pr/start";
 import { fixQuests, moveQuests, type Report, removeQuest } from "../quest/move";
 import { BinaryFile, type ResolveOptions, resolveFile } from "../quest/resolve";
@@ -142,12 +137,13 @@ export function registerCheck(cli: Cli): void {
 		.command("check")
 		.summary("Report every structural mistake in the tree; exit non-zero if any")
 		.description(
-			"Report every structural mistake in the tree, the skill stubs, and quest.toml; exit non-zero if " +
-				"any.\n\n" +
+			"Report every structural mistake in the tree, the skill stubs, and quest.toml.\n\n" +
 				"--base also checks that a PR from a quest's branch deletes or edits that quest and adds none; fetch " +
 				"<ref> first, since a stale base misjudges both. --fix first drops links to finished quests, as " +
 				"after merging the base, and repairs misleveled section headings, printing M for each document it " +
 				"edits and leaving the edits unstaged.\n\n" +
+				"Prints the document count when nothing is wrong, else each finding on stderr. Exits 0 when the tree is " +
+				"sound, 1 on any finding or other failure, and 2 for invalid arguments.\n\n" +
 				`${DOCS}/quest-log.md#check-a-quests-pr`,
 		)
 		.option(
@@ -225,13 +221,17 @@ export function registerUnblocked(cli: Cli): void {
 				"quests.\n\n" +
 				"--unclaimed reads the upstream's default branch instead of the checkout and drops quests with a " +
 				"claim branch or open PR, listing each on stderr with how long ago its PR was active.\n\n" +
-				"Exits 0 whether or not a quest is blocked.\n\n" +
+				"Exits 0 whether or not a quest is blocked, 2 for invalid arguments, such as --json, --limit, or --unclaimed " +
+				"with a path, and 1 for other failures.\n\n" +
 				`${DOCS}/quest-log.md#prioritize-ready-work`,
 		)
 		.argument("[path]", "Quest to explain instead of ranking every ready quest")
-		.addOption(new JsonOption(unblockedOutput, "Print a deterministic JSON array"))
-		.option("--limit <count>", "Maximum number of ready quests to print", positiveInteger("limit"))
-		.option("--unclaimed", "Skip quests with a claim branch or open PR, listing them on stderr")
+		.addOption(new JsonOption(unblockedOutput, "Print the ranking as a deterministic JSON array; not with [path]"))
+		.option("--limit <count>", "Maximum number of ready quests to print; not with [path]", positiveInteger("limit"))
+		.option(
+			"--unclaimed",
+			"Leave quests with a claim branch or open PR out of the ranking, listing them on stderr; not with [path]",
+		)
 		.option("--remote <name>", "Remote whose upstream holds the claims", "origin")
 		.action(
 			(path: string | undefined, options: { json?: boolean; limit?: number; unclaimed?: boolean; remote: string }) => {
@@ -440,13 +440,14 @@ export function registerNext(cli: Cli): void {
 
 /** Register `quest loop`. */
 export function registerLoop(cli: Cli): void {
-	const { print, program, root, settle } = cli;
+	const { outputs, print, program, root, settle } = cli;
+	outputs.set("loop", loopOutput);
 	program
 		.command("loop")
 		.summary("Keep a coordinator's state for a compacted or fresh session to continue")
 		.description(
 			"Print the checkpoint of this clone's coordinator loop as JSON, or null without one. It is kept in " +
-				".git/quest/loop.json, which every worktree shares.\n\n" +
+				".git/quest/loop.json, which every worktree shares, and `quest schema loop` prints its fields.\n\n" +
 				"--save replaces it with the object on stdin, which has exactly these fields: command (the loop skill now in effect, " +
 				'such as "/quest-yolo m0" or, once winding down, "/quest-finish", without afk), delegates (running threads, as {thread, environment, target}, environment null when ' +
 				"local), decisions (strings awaiting the user), picks (URLs of PRs whose merge pick stands), afk (when " +

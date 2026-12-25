@@ -1,14 +1,8 @@
 // The records a review keeps and reports, shared by every module that runs, saves, or prints one.
 
-import {
-	ASK_FIRST_GATES,
-	type AskFirst,
-	type FindingOutcome,
-	type Routing,
-	SEATS,
-	SIZES,
-	type Size,
-} from "@kixel-ai/quest-core";
+import { SIZES, type Size } from "@kixel-ai/quest-core/doc";
+import type { Routing } from "@kixel-ai/quest-core/record";
+import { ASK_FIRST_GATES, type AskFirst, type FindingOutcome, SEATS } from "@kixel-ai/quest-core/reviews";
 import type { WriterComment } from "@kixel-ai/quest-github/review-trust";
 import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import type { recorded } from "../telemetry/models-record";
@@ -297,6 +291,8 @@ export interface Reviewed {
 	head: string;
 	base: Round["base"];
 	sized: { size: Size; from: string };
+	/** Why the review stalled, so the maintainer picks what comes next; absent while its rounds converge. */
+	stallReason?: string;
 	/** The open PR the run was sized and seated for, if any, so its record goes on no other. */
 	pull?: PostedOn;
 	/** The maintainer's reason for accepting the open findings of `rounds`, from `--accept`. */

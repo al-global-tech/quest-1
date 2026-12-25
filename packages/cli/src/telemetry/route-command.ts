@@ -1,4 +1,6 @@
-import { InputError, PASSED_REASONS, type Routing, SIZES } from "@kixel-ai/quest-core";
+import { SIZES } from "@kixel-ai/quest-core/doc";
+import { InputError } from "@kixel-ai/quest-core/forge";
+import { PASSED_REASONS, type Routing } from "@kixel-ai/quest-core/record";
 import { parse, s } from "@kixel-ai/quest-protocol/schema";
 import { Command, InvalidArgumentError, Option } from "commander";
 import { HARNESSES } from "../review/harness";
@@ -47,7 +49,7 @@ export function routeCommand(command = new Command("route")): Command {
 		.addOption(
 			new Option(
 				"--json <entry>",
-				"The selected entry as quest models --json or quest next --json prints it; its routeCommand is ignored, so give --size, --role, --arm, and --passed as flags",
+				"The selected entry as quest models <size> --json or quest next --json prints it; its routeCommand is ignored, so give --size, --role, --arm, --cohort, and --passed as flags",
 			)
 				.argParser(jsonEntry)
 				.conflicts(["entry", "harness", "model", "effort"]),

@@ -15,17 +15,18 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { REFERENCE_LINE } from "@kixel-ai/quest-core/init";
 import {
 	type Heartbeat,
-	INGEST,
 	parseHeartbeat,
 	parseUpload,
-	REFERENCE_LINE,
 	type RecordUpload,
 	type Routing,
-} from "@kixel-ai/quest-core";
+} from "@kixel-ai/quest-core/record";
+import { INGEST } from "@kixel-ai/quest-protocol/ingest";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
-import { agyHook, hook } from "../src/quest/hooks";
+import { agyHook } from "../src/quest/hooks/agy";
+import { hook } from "../src/quest/hooks/dispatch";
 import { ROUTING_AGE, reachBranch, readRole, readRouting, saveRouting, saveStarted } from "../src/review/routing";
 import { diskResponseCache } from "../src/sys/response-cache";
 import { digest } from "../src/sys/user-config";

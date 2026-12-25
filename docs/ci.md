@@ -273,7 +273,7 @@ accepts any supported operating system and prints the picked tasks without
 running them, so a CI runner can plan its legs before installing a
 toolchain. Its JSON is one entry per task and operating system (`tier` is
 null for a setup step), under
-`include` for a GitHub Actions matrix:
+`include` for a GitHub Actions matrix, whose fields `quest schema test --query` prints:
 
 ```json
 {"include":[{"task":"codegen","os":"linux","tier":null,"tags":[],"after":[],"nix":true,"capabilities":[],"caches":[]},{"task":"test","os":"linux","tier":"gate","tags":[],"after":["codegen"],"nix":true,"capabilities":["kvm"],"caches":["mbx"]}]}
@@ -284,7 +284,7 @@ value, that each `after` names a test a run of the task's tier includes (the
 same or an earlier tier, or for a weekly test another weekly one) or a setup
 step that runs on every OS the task does, without a cycle, that no
 release-gating test runs after a `release_gate = false` one, and any root `flake.nix` it needs, as below.
-`@kixel-ai/quest-core` exports the parser, `parseQuestManifest`, with no
+`@kixel-ai/quest-core/manifest` exports the parser, `parseQuestManifest`, with no
 Node or Nix dependency, so a service such as Kixel Quest can validate a
 manifest straight from a git tree. `quest check --no-stubs` skips this check.
 

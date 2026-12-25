@@ -1,7 +1,10 @@
 // `quest review`, and the models it and a quest's writers run.
 
 import { readFileSync } from "node:fs";
-import { ASK_FIRST_GATES, InputError, type Routing, SIZES, type Size } from "@kixel-ai/quest-core";
+import { SIZES, type Size } from "@kixel-ai/quest-core/doc";
+import { InputError } from "@kixel-ai/quest-core/forge";
+import type { Routing } from "@kixel-ai/quest-core/record";
+import { ASK_FIRST_GATES } from "@kixel-ai/quest-core/reviews";
 import { s } from "@kixel-ai/quest-protocol/schema";
 import { Argument, Option } from "commander";
 import { OWN_REVIEW, runsFromCheckout, runsFromHead } from "../ci/own-build";
@@ -88,6 +91,9 @@ const runOutput = s.object({
 	askFirst: s.nullable(s.array(s.enum(ASK_FIRST_GATES))),
 	/** The acceptance reason under `--accept`. */
 	accepted: s.nullable(s.string()),
+	/** Whether the review stopped converging, so the maintainer picks what comes next. */
+	stalled: s.boolean,
+	stallReason: s.nullable(s.string()),
 	record: s.nullable(recordOutcome),
 	next: s.string(),
 });
@@ -110,10 +116,15 @@ export function registerModels(cli: Cli): void {
 				"prints the fields of --json. --route prints each entry's `quest records route` command instead, for the " +
 				"brief of the session that runs it, or adds it to the JSON as routeCommand. Name each entry you skip " +
 				"with --passed, which drops it and adds the flag to the commands below it.\n\n" +
+				"Exits 0 when done, and 2 for invalid arguments, an ended cohort included.\n\n" +
 				`${DOCS}/routing.md`,
 		)
 		.addArgument(new Argument("<size>", "The work's size, or the review level").choices(SIZES))
-		.addOption(new Option("--role <role>", "Model list to print: code or review").choices(MODEL_ROLES).default("code"))
+		.addOption(
+			new Option("--role <role>", "Model list to print: code, which also ranks advice quests, or review")
+				.choices(MODEL_ROLES)
+				.default("code"),
+		)
 		.addOption(new Option("--arm <arm>", "Print only this writer A/B arm's entry").choices(ARM_NAMES))
 		.option("--cohort <cohort>", "The writer A/B cohort of --arm")
 		.option("--route", "Print the command that records each entry's routing")
@@ -186,9 +197,10 @@ export function registerReview(cli: Cli): void {
 				"diff touches no file it has not read, unless the PR is a contributor's or changes " +
 				"workflows, actions, or CODEOWNERS. High and medium findings hold the head; notes do not.\n\n" +
 				"The last line names your next step:\n" +
-				"  next respond  Fix or refute the findings, then run again with --responses\n" +
-				"  next done     The head passed\n" +
-				"  next stop     Nothing counts yet, for the reason given\n\n" +
+				"  next respond   Fix or refute the findings, then run again with --responses\n" +
+				"  next escalate  Rounds stopped converging: ask the maintainer before another\n" +
+				"  next done      The head passed\n" +
+				"  next stop      Nothing counts yet, for the reason given\n\n" +
 				"QUEST_USER_ASKED=1 before the command attests the user's pick to --accept the head's findings.\n\n" +
 				"A repository whose AGENTS.md names other reviewers passes --harness, --model, and --effort. A " +
 				"--harness run alone cannot pass a head that needs two reviewers.\n\n" +
@@ -374,7 +386,12 @@ export function registerReview(cli: Cli): void {
 						// An acceptance counts only once GitHub attests the status.
 						const accepted = reviewed.accepted !== undefined;
 						const attested = failure === undefined && record !== undefined && "url" in record && !status;
-						const step = nextStep(rounds, reviewed.decisions?.length, reviewed.body !== undefined);
+						const { stallReason } = reviewed;
+						const step = nextStep(rounds, {
+							decisions: reviewed.decisions?.length,
+							contributor: reviewed.body !== undefined,
+							stallReason,
+						});
 						const next = accepted
 							? attested
 								? "next done: the maintainer accepted the findings left open on this head"
@@ -396,6 +413,8 @@ export function registerReview(cli: Cli): void {
 								decisions: reviewed.decisions ?? [],
 								askFirst: reviewed.askFirst ?? null,
 								accepted: reviewed.accepted ?? null,
+								stalled: stallReason !== undefined,
+								stallReason: stallReason ?? null,
 								record: record ?? null,
 								next,
 							});

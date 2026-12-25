@@ -1,7 +1,8 @@
 // `quest next --hosts`: which hosts can take each dispatch, best first. The caller supplies every host, by a name `ssh`
 // reaches, so placement rules stay with it.
 import { execFile } from "node:child_process";
-import { type PassedReason, type Routing, type Size, unmetHosts } from "@kixel-ai/quest-core";
+import { type Size, unmetHosts } from "@kixel-ai/quest-core/doc";
+import type { PassedReason, Routing } from "@kixel-ai/quest-core/record";
 import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import { InvalidArgumentError } from "commander";
 import { COMMAND_CPUS } from "../ci/gate";
@@ -9,7 +10,7 @@ import { type HostProbe, hostProbe } from "../ci/probe";
 import { DEFAULT_SIZE, type Model, REVIEWS } from "../review/models";
 import { programEnvironment, requireProgram } from "../sys/program";
 import { routeLine } from "../telemetry/route-command";
-import type { NextAction } from "./next";
+import type { NextAction } from "./next/action";
 
 /** The session role each routed action records. */
 export const ROUTED_ROLES = { dispatch_start: "implementing", dispatch_iterate: "iterating" } as const;

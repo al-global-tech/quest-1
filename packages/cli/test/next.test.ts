@@ -1,33 +1,22 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
-import {
-	type CheckedWait,
-	type Doc,
-	handBackWaits,
-	type PullFiles,
-	parse,
-	type Size,
-	type Status,
-	type WaitingQuest,
-	waiting,
-} from "@kixel-ai/quest-core";
+import { type Doc, parse, type Size } from "@kixel-ai/quest-core/doc";
+import type { PullFiles, Status } from "@kixel-ai/quest-core/forge";
+import { handBackWaits } from "@kixel-ai/quest-core/pr-body";
 import { commit } from "@kixel-ai/quest-core/test/git-history";
+import { type CheckedWait, type WaitingQuest, waiting } from "@kixel-ai/quest-core/unblocked";
 import * as github from "@kixel-ai/quest-github/claims";
 import * as files from "@kixel-ai/quest-github/files";
+import * as trust from "@kixel-ai/quest-github/review-trust";
 import * as status from "@kixel-ai/quest-github/status";
 import type { HostProbe } from "../src/ci/probe";
 import type { ClaimDependencies, Upstream } from "../src/pr/claims";
 import { hostList, type ProbedHost, probeFleet, rankFleet } from "../src/pr/fleet";
 import { logCompaction, saveLoop } from "../src/pr/loop";
-import {
-	gather,
-	type NextFacts,
-	nextAction,
-	nextLine,
-	type PullState,
-	plan as planned,
-	reporter,
-	rotation,
-} from "../src/pr/next";
+import { nextAction } from "../src/pr/next/action";
+import { reporter } from "../src/pr/next/checks";
+import { gather, type NextFacts, type PullState, rotation } from "../src/pr/next/gather";
+import { plan as planned } from "../src/pr/next/plan";
+import { nextLine } from "../src/pr/next/render";
 import { type Routine, type RoutinePull, routine } from "../src/pr/routine";
 import * as models from "../src/review/models";
 import { cacheRunawaySessions } from "../src/telemetry/health";
@@ -78,13 +67,14 @@ type Given = Partial<Omit<Status, "checks">> & {
 	routine?: Routine | null;
 	parkable?: boolean;
 	recorded?: RecordedPull;
+	stall?: string;
 };
 
 /** A writer's ready PR that passes every mechanical gate, changed by `given`. */
 function pull(given: Given = {}, number = 1): PullState {
 	const { branch = "quest/m0/a", from = "o/r", body = "", files = ["src/a.ts"], sweep, checks, ...rest } = given;
 	const { waits = handBackWaits(body), resolvesThreads = false, workflows = [QUEUE_WORKFLOW], ...others } = rest;
-	const { optOut = null, routine = null, parkable = true, recorded = null, ...status } = others;
+	const { optOut = null, routine = null, parkable = true, recorded = null, stall = null, ...status } = others;
 	const url = `https://github.com/o/r/pull/${number}`;
 	return {
 		sweep: { number, url, files, changes: {}, headSha: HEAD, base: "main", idleSince: LATER, ...sweep },
@@ -96,6 +86,7 @@ function pull(given: Given = {}, number = 1): PullState {
 		routine,
 		parkable,
 		recorded,
+		stall,
 		status: {
 			url,
 			author: { login: "writer", access: "write" },
@@ -303,6 +294,21 @@ const cases: [string, Given, string][] = [
 		{ ...reader, locked: true, idleReason: "maintainer", body: "## Waiting\n\n- Maintainer: merge it\n" },
 		"ask_human: review_lock",
 	],
+	[
+		"a stalled review",
+		{ checks: { failing: [check("quest review")] }, stall: "s" },
+		"ask_human: review_stall open_findings",
+	],
+	[
+		"a stalled review handed back as a decision",
+		{ checks: { failing: [check("quest review")] }, stall: "s", ...waits(DECISION) },
+		"ask_human: review_stall open_findings",
+	],
+	[
+		"a stalled review under an ended hold",
+		{ checks: { failing: [check("quest review")] }, stall: "s", holds: [hold], idleReason: "abandoned" },
+		"ask_human: review_stall open_findings",
+	],
 	["an unsettled AFK (unsure)", { afkUnsure: 1 }, "ask_human: afk_unsure"],
 	["a release", { ...bot, branch: "release-plz-2026-12-20" }, "ask_human: release"],
 	// Landing stops
@@ -441,6 +447,29 @@ const cases: [string, Given, string][] = [
 		{ optOut: "auto_merge = false", mergeable: "conflicting" },
 		"dispatch_iterate: conflict",
 	],
+	// `quest:awaiting-pick`
+	["one only a person may pick", { awaitingPick: true }, "ask_human: awaiting_pick"],
+	[
+		"an unpicked PR on an opted-out base",
+		{ awaitingPick: true, optOut: "auto_merge = false" },
+		"ask_human: auto_merge_off awaiting_pick",
+	],
+	[
+		"an unpicked PR changed since its review and a manual dequeue",
+		{
+			awaitingPick: true,
+			reviewRecord: { state: "stale", head: OLD, localReview: true, askFirst: [] },
+			...stopped("manual", AT),
+		},
+		"ask_human: awaiting_pick manual_dequeue [trivial_edits manual_dequeue]",
+	],
+	["an unpicked conflict", { awaitingPick: true, mergeable: "conflicting" }, "dispatch_iterate: conflict"],
+	[
+		"an unpicked failed check",
+		{ awaitingPick: true, checks: { failing: [check("CI")] } },
+		"dispatch_iterate: failed_checks",
+	],
+	["an unpicked PR without a review", { awaitingPick: true, reviewRecord: null }, "dispatch_review: missing_review"],
 	["a code PR's own choice", { body: "## Decisions\n\n- Agent: a\n" }, "merge_candidate: gates_passed"],
 ];
 test.each(cases)("%s", (_, given, expected) => {
@@ -567,8 +596,10 @@ test("--afk marks what /quest-afk may decide and what it holds, and changes no a
 	expect(decide({ idleReason: "locked" }, afk)).toBe("ask_human: review_lock decide");
 	// The first AFK unlock left an `AFK (unsure)`, and a second is the user's.
 	expect(decide({ idleReason: "locked", afkUnsure: 1 }, afk)).toBe("ask_human: review_lock hold");
-	for (const given of [{ afkUnsure: 1 }, { ...reader, securityPass: "clear" as const }, stopped("manual")])
-		expect(decide(given, afk)).toMatch(/^ask_human: \S+ hold/);
+	const stalled = { checks: { failing: [check("quest review")] }, stall: "s", ...waits(DECISION) };
+	expect(decide(stalled, afk)).toBe("ask_human: review_stall open_findings hold");
+	const held = [{ afkUnsure: 1 }, { awaitingPick: true }, { ...reader, securityPass: "clear" as const }];
+	for (const given of [...held, stopped("manual")]) expect(decide(given, afk)).toMatch(/^ask_human: \S+ hold/);
 	for (const [, given] of cases) {
 		const kinds = [false, true].map((away) =>
 			plan(facts({ afk: away, pulls: [pull(given)] })).map(({ action }) => action),
@@ -658,7 +689,7 @@ test("no combination of facts makes a merge candidate past a mechanical gate", (
 		body: bodies,
 		unsure: [0, 1],
 		reason: ["actionable", "held", "abandoned", "locked"],
-		blocker: [null, "pending", "signal", "queued"],
+		blocker: [null, "pending", "signal", "queued", "unpicked"],
 	} as const)) {
 		const given: Given = {
 			...(at.author === "writer" ? {} : at.author === "bot" ? bot : { ...reader, securityPass: "clear" }),
@@ -677,6 +708,7 @@ test("no combination of facts makes a merge candidate past a mechanical gate", (
 			body: at.body,
 			waits: waits.get(at.body)!,
 			afkUnsure: at.unsure,
+			awaitingPick: at.blocker === "unpicked",
 			idleReason: at.reason,
 			holds: at.reason === "held" || at.reason === "abandoned" ? [hold] : [],
 			signals: at.blocker === "signal" ? [signal] : [],
@@ -1320,6 +1352,10 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 	const json = (value: unknown) => new Response(JSON.stringify(value));
 	const client = {
 		viewer: async () => "writer",
+		all: async (path: string) => {
+			expect(path).toBe(`/repos/o/r/commits/${HEAD}/statuses?per_page=100`);
+			return history;
+		},
 		request: async (path: string) =>
 			path.includes("/rules/branches/")
 				? json([{ type: "pull_request", parameters: { required_review_thread_resolution: true } }])
@@ -1363,6 +1399,12 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 		);
 	const ingest = { QUEST_INGEST_URL: "https://kixel.test", QUEST_INGEST_TOKEN: "ingest" };
 	const known = recorded(["low"], "B");
+	const failing = { checks: { failing: [check("quest review")] } };
+	const stalled = structuredClone(known);
+	stalled.progress.attempts = [1, 2, 3].map((round) => ({
+		...known.progress.attempts[0]!,
+		seats: [{ ...known.progress.attempts[0]!.seats[0]!, id: `claude:s${round}:${round}` }],
+	}));
 	const answer = { holds: [], writers: [known.writers, known.writers], progress: [known.progress, known.progress] };
 	const found = await gathered(() => Response.json(answer), ingest);
 	expect(refs).toEqual([{ pulls: [1, 4].map((number) => ({ repositoryId: 9, number })) }]);
@@ -1394,6 +1436,41 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 		routine: null,
 	});
 	expect(found.pulls[3]!.waits).toMatchObject([{ party: "o/r", evidence: [{ kind: "pr-merged", ref: "o/r#9" }] }]);
+	// Only a failing review whose recorded rounds stalled reads the PR's comments, and only rounds since the last count.
+	const comments = spyOn(trust, "writerComments").mockResolvedValue([]);
+	// Every round reviewed one head, of which GraphQL names only the newest status.
+	const at = (day: number, state: string) => ({
+		context: "quest review",
+		state,
+		created_at: `2026-12-${day}T00:00:00Z`,
+	});
+	const history = [23, 22, 21].map((day) => at(day, "failure"));
+	spyOn(trust, "reviewStatuses").mockResolvedValue([
+		{ oid: HEAD, status: { state: "FAILURE", createdAt: "2026-12-23T00:00:00Z" } },
+	]);
+	spyOn(status, "pullRequestStatuses").mockImplementation(async (pulls) =>
+		pulls.map(({ number }) => pull(number === 1 ? failing : {}, number).status!),
+	);
+	const stalls = async (progress: RecordedPull["progress"]) => {
+		const answer = { holds: [], writers: [known.writers, known.writers], progress: [progress, progress] };
+		return (await gathered(() => Response.json(answer), ingest)).pulls.map(({ stall }) => stall);
+	};
+	expect(await stalls(known.progress)).toEqual([null, null, null, null]);
+	expect(comments).not.toHaveBeenCalled();
+	const why = "findings stayed open for 3 rounds in a row";
+	expect(await stalls(stalled.progress)).toEqual([why, null, null, null]);
+	expect(comments).toHaveBeenCalledTimes(1);
+	for (const [day, stall] of [
+		[20, why],
+		[21, null],
+	] as const) {
+		comments.mockResolvedValue([{ login: "writer", at: `2026-12-${day}T12:00:00Z`, body: "Keep going." }]);
+		expect((await stalls(stalled.progress))[0]).toBe(stall);
+	}
+	comments.mockResolvedValue([]);
+	// An acceptance after the first round leaves two.
+	history.splice(2, 0, { ...at(21, "success"), created_at: "2026-12-21T12:00:00Z" });
+	expect((await stalls(stalled.progress))[0]).toBeNull();
 	expect(found.waiting.map(({ path, pr }) => [path, pr])).toEqual([["quest/m0/out.md", null]]);
 	expect(found).toMatchObject({ repository: "o/r", viewer: "writer", push: true });
 	await expect(
