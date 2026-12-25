@@ -40,7 +40,7 @@ import {
 	reviewStatusesOf,
 	securityPass,
 } from "./review-trust";
-import { type Author, authorAccess, readSignals, requiredPosters } from "./signals";
+import { type Author, authorAccess, readSignals, requiredApps, requiredPosters } from "./signals";
 import { readBack } from "./timeline";
 
 /** The newest comments up to the cursor `before` places, among them `quest-land`'s ejections. */
@@ -283,9 +283,10 @@ export async function pullRequestStatus(
 	// An optional reviewer's findings are suggestions, so only a reviewer the base requires stops iteration.
 	if (status.checkpoints.length > 0) {
 		const required = await requiredPosters(github, pr, pr.number, first!.headRefOid);
-		status.checkpoints = status.checkpoints.filter((due) =>
-			required.has(login({ __typename: "Bot", login: due.reviewer })!),
-		);
+		const poster = (due: Status["checkpoints"][number]) => login({ __typename: "Bot", login: due.reviewer })!;
+		const unvouched = status.checkpoints.map(poster).filter((name) => !required.has(name));
+		const named = await requiredApps(github, needs, unvouched);
+		status.checkpoints = status.checkpoints.filter((due) => required.has(poster(due)) || named.has(poster(due)));
 	}
 	if (status.state === "open") {
 		const [ended] =
