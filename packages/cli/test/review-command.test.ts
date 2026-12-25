@@ -102,6 +102,25 @@ fakes("the build a PR changes reviews it without an attestation", async () => {
 	expect(writes.statuses).toEqual([]);
 });
 
+fakes("a stalled review asks for the maintainer even where GitHub attests no round", async () => {
+	const s = setup();
+	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+	writes.pushAccess["acme/widget"] = false;
+	stubEnv("FAKE_DISPOSITION", "open");
+	const responses = join(s.repo, ".tmp", "responses.md");
+	write(s.repo, ".tmp/responses.md", "1. Checked.\n");
+	const run = async (...args: string[]) =>
+		JSON.parse((await quest("--root", s.repo, "review", "--harness", "codex", "--json", ...args)).stdout);
+	expect(await run()).toMatchObject({ stalled: false, next: expect.stringContaining("takes --responses for") });
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 6, rationale: "Needs work.", findings: [] }));
+	await run("--responses", responses);
+	expect(await run("--responses", responses)).toMatchObject({
+		disposition: "unrecorded",
+		stalled: true,
+		next: expect.stringMatching(/^next stop: the head has no status, .*; stop iterating and ask the maintainer/),
+	});
+});
+
 fakes("a round is saved before GitHub hears of it, so a run that fails to record it repeats it for free", async () => {
 	const s = setup();
 	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);

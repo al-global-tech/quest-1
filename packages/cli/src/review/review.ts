@@ -125,11 +125,13 @@ export async function review(
 ): Promise<unknown> {
 	const { selected, signal, accept } = options;
 	const checkout = git(options.root, ["rev-parse", "--show-toplevel"]);
-	if (!selected && git(checkout, ["status", "--porcelain"]) !== "") {
-		throw new ReviewRefusal(
-			"the checkout has uncommitted changes; commit them, since only the committed branch is reviewed",
-		);
-	}
+	const requireCommitted = () => {
+		if (!selected && git(checkout, ["status", "--porcelain"]) !== "")
+			throw new ReviewRefusal(
+				"the checkout has uncommitted changes; commit them, since only the committed branch is reviewed",
+			);
+	};
+	requireCommitted();
 
 	// A moved acceptance checks the Git version below, once the reviewed head is known.
 	if (accept === undefined) requireAttrSource();
@@ -154,6 +156,9 @@ export async function review(
 		warn: deps.warn,
 	});
 	try {
+		// The target may have changed while another review held it, which no reviewer should be paid to learn.
+		requireCommitted();
+		if (accept === undefined) await selected?.verify?.(undefined);
 		const { saved, prefix, checkpoints } = store;
 		const run = (root: string, env = deps.env) =>
 			runReviewEngine(
@@ -332,6 +337,8 @@ export async function runReviewEngine(
 			? digest(JSON.stringify(prior))
 			: prior?.continuedFrom;
 	let replay: ReviewResult["moved"];
+	// An acceptance takes its rounds' size instead.
+	let level = levelAt(sized.size);
 	const state = (
 		kept: Session[],
 		tallies: Tally[],
@@ -355,12 +362,11 @@ export async function runReviewEngine(
 		...(runSeat && { runSeat }),
 		...(acceptedAt !== undefined && { acceptedAt }),
 		floor: {
-			level: levelAt(sized.size),
+			level,
 			head: replay?.head ?? reviewedHead,
 			...(floorPull !== undefined && { pull: floorPull }),
 		},
 	});
-	const level = levelAt(sized.size);
 	// Accepting runs no reviewer: it repeats each reviewer's last round of this diff, whose open findings it accepts.
 	if (options.accept !== undefined) {
 		// Only the last reviewed head can supply a moved acceptance. Never mix seats from different diffs, nor bring back
@@ -408,21 +414,21 @@ export async function runReviewEngine(
 		const acceptSized = [...(reviewedAt.every(({ from }) => from === "--size") ? [] : [sized]), ...reviewedAt].reduce(
 			(max, each) => (SIZES.indexOf(each.size) > SIZES.indexOf(max.size) ? each : max),
 		);
-		const needed = levelAt(acceptSized.size);
-		const required = reviewLadder(needed, both, docsOnly).seats;
+		level = levelAt(acceptSized.size);
+		const required = reviewLadder(level, both, docsOnly).seats;
 		// Levels can seat as many, so only the level each round ran at shows a higher rung, as after a resize or a lone
 		// run that raised the floor, never reviewed the head with that seat.
 		const below = accepting
 			.map((session) => session.rounds.at(-1)!)
-			.find((round) => round.alone !== true && SIZES.indexOf(round.level) < SIZES.indexOf(needed));
+			.find((round) => round.alone !== true && SIZES.indexOf(round.level) < SIZES.indexOf(level));
 		if (below !== undefined)
-			throw new ReviewRefusal(`a head at level ${needed} was last reviewed at level ${below.level}; ${retry}`);
+			throw new ReviewRefusal(`a head at level ${level} was last reviewed at level ${below.level}; ${retry}`);
 		const missing = EXTRA_SEATS.slice(0, required - 1).find(
 			(seat) => seat !== unneeded?.seat && !last.some((round) => round.seat === seat),
 		);
 		if (missing !== undefined)
 			throw new ReviewRefusal(
-				`a head at level ${needed} needs its ${missing} reviewer's round before its findings are accepted; ${retry}`,
+				`a head at level ${level} needs its ${missing} reviewer's round before its findings are accepted; ${retry}`,
 			);
 		if (required > 1 && !accepting.some((session) => session.seat === undefined && !session.rounds.at(-1)!.alone))
 			throw new ReviewRefusal("the level's first reviewer must review this head without --harness before acceptance");

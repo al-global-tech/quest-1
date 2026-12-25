@@ -21,8 +21,7 @@ function nextStep(
 	}: { decisions?: number; contributor?: boolean; stallReason?: string } = {},
 ): string {
 	const open = rounds.some((round) => round.findings.length > 0);
-	if (open && stallReason !== undefined)
-		return `next escalate: ${stallReason}; stop iterating and ask the maintainer whether to change approach, accept findings, or drop the PR`;
+	if (open && stallReason !== undefined) return `next escalate: ${escalation(stallReason)}`;
 	if (open)
 		return "next respond: evaluate each finding skeptically; fix real bugs with the smallest change (or deletion), or refute with evidence or scope/complexity pushback, commit, rerun the checks the fixes affect, push, then run the next round with --responses, one response per finding by its number";
 	const done = rounds.some((round) => round.notes.length > 0)
@@ -32,6 +31,9 @@ function nextStep(
 		? done
 		: `${done}; the maintainer settles the ${decisions} flagged decision(s), so ask, record each answer ${contributor ? "in a PR comment, never its body" : "as `Maintainer:` in the PR's `## Decisions`"}, and change nothing for them before that`;
 }
+
+const escalation = (stallReason: string) =>
+	`${stallReason}; stop iterating and ask the maintainer whether to change approach, accept findings, or drop the PR`;
 
 /** How a run left its head: passed, findings to answer, which the maintainer does first once `stalled`, or nothing GitHub counts. */
 export const disposition = s.enum(["done", "respond", "unrecorded"]);
@@ -69,7 +71,12 @@ export function conclusion(
 			: status !== undefined
 				? `the head has no status, since ${"skipped" in status ? status.skipped : status.refused}`
 				: `nothing was recorded, since ${record !== undefined && "skipped" in record ? record.skipped : "no record was made"}`;
-	const answer = open === 0 ? "" : `; it left ${open} finding(s) open, which the next round takes --responses for`;
+	const answer =
+		open === 0
+			? ""
+			: stallReason !== undefined
+				? `; ${escalation(stallReason)}`
+				: `; it left ${open} finding(s) open, which the next round takes --responses for`;
 	return { disposition: "unrecorded", next: `next stop: ${why}${answer}` };
 }
 

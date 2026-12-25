@@ -2,11 +2,14 @@
 
 import { afterEach, expect } from "bun:test";
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
-import { createReadStream, existsSync, readdirSync, renameSync } from "node:fs";
+import { createReadStream, existsSync, mkdirSync, readdirSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
+import { review } from "../src/review/review";
+import { sessionFile } from "../src/review/state";
 import { alive } from "../src/sys/program";
+import { acquire, unlock } from "../src/sys/state-io";
 import { fakes, git, quest, reviewed, type Setup, setup, write } from "./review-fakes";
 import { onGitHub } from "./review-shared";
 
@@ -144,6 +147,24 @@ fakes("reviews of one PR take turns, the later repeating the round it waited for
 	for (const harness of ["claude", "codex"] as const) expect(reviewed(s.calls(), harness)).toHaveLength(1);
 	expect(readdirSync(store(s)).filter((name) => name.includes(".lock"))).toEqual([]);
 	expect(writes.statuses.every(({ state }) => state === "success")).toBe(true);
+});
+
+fakes("a review refuses changes made while it waited its turn, before any reviewer runs", async () => {
+	const s = setup();
+	onGitHub(s.repo, [{ number: 7, body: "" }]);
+	mkdirSync(store(s), { recursive: true });
+	const lock = `${sessionFile(join(s.repo, ".git"), "feature")}.lock`;
+	const token = acquire(lock, "the review");
+	let run!: Promise<unknown>;
+	await new Promise<void>((resolve) => {
+		const warn = (text: string) => void (text.startsWith("waiting: ") && resolve());
+		run = review({ root: s.repo }, { env: process.env, queue: () => {}, warn });
+		run.catch(() => {});
+	});
+	write(s.repo, "src/lib.ts", "edited\n");
+	unlock(lock, token);
+	await expect(run).rejects.toThrow("uncommitted changes");
+	expect(s.calls()).toEqual([]);
 });
 
 /** Start an audit whose Codex hangs, resolving once its turn runs, with the CLI's process and Codex's PID. */

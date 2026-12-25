@@ -164,7 +164,14 @@ type BaseOptions = { base?: string; fetched?: false } | { base: string; fetched:
 
 export type ReviewOptions = BaseOptions & {
 	/** The open PR the command named, independent of the checkout's branch. */
-	selected?: { ref: string; head: string; branch: string; number: number };
+	selected?: {
+		ref: string;
+		head: string;
+		branch: string;
+		number: number;
+		/** Throw once the PR no longer has this head and base, or `body` when given. */
+		verify?(body: string | undefined): Promise<void>;
+	};
 	/** The checkout to review. */
 	root: string;
 	/** The reviewer; defaults to the first of its list that can run. */

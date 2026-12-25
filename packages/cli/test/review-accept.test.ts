@@ -117,6 +117,9 @@ for (const scenario of ["instructions", "Waiting edit", "missing author", "contr
 					},
 				]);
 				expect(state.history).toMatchObject([{ title: FINDING.title, disposition: "accepted", reason: "Fine." }]);
+				// The rounds' own --size holds, so the PR stays at their level for the next acceptance.
+				expect(accepted.stdout).toContain("\nlevel S\n");
+				expect(state.floor.level).toBe("S");
 			} else {
 				expect(accepted.code, accepted.stdout).toBe(3);
 				if (scenario === "missing author") expect(accepted.stderr).toContain("cannot verify writer access");
