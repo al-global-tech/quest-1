@@ -14,7 +14,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { constants, hostname } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { parseHostLogEntry } from "@kixel-ai/quest-core/host-metrics";
@@ -28,11 +28,16 @@ import {
 	cgroupMemory,
 	commandName,
 	darwinMemory,
+	darwinPressure,
 	gate,
 	type Host,
 	LIGHT_MEMORY,
 	Line,
+	linuxPressure,
+	type Pressure,
 	RAMP_MS,
+	SETTLE_MS,
+	saturated,
 	type Ticket,
 	thisHost,
 	type Wait,
@@ -64,9 +69,13 @@ const quote = (word: string) => JSON.stringify(word);
 
 afterEach(() => unstubAllEnvs());
 
-/** A host with room for `slots` commands and memory the test sets. */
-function testHost({ slots = 2, available = Infinity, idleFloor = true } = {}) {
-	const host = { slots, idleFloor, available, memory: () => ({ total: 64 * GiB, available: host.available }) };
+/** CPU stalls that hold a command. */
+const STALLED: Pressure = { avg10: 50, avg60: 50 };
+
+/** A host with room for `slots` commands, and memory and CPU pressure the test sets. */
+function testHost({ slots = 2, available = Infinity, idleFloor = true, cpu = null as Pressure | null } = {}) {
+	const memory = () => ({ total: 64 * GiB, available: host.available });
+	const host = { slots, idleFloor, available, cpu, memory, pressure: () => host.cpu };
 	return host satisfies Host;
 }
 
@@ -135,7 +144,7 @@ test("a command needs its memory free after what those ahead and just admitted h
 	expect(blocked(host, running, 2, RAMP_MS / 2 - 1)?.reason).toBe("memory");
 	expect(blocked(host, running, 2, RAMP_MS / 2)).toBeUndefined();
 	// A small host asks for a quarter of its memory.
-	const small: Host = { slots: 1, idleFloor: true, memory: () => ({ total: 2 * GiB, available: GiB / 2 }) };
+	const small: Host = { ...host, slots: 1, memory: () => ({ total: 2 * GiB, available: GiB / 2 }) };
 	expect(blocked(small, [{ number: 1 }], 1, 0)).toBeUndefined();
 });
 
@@ -162,7 +171,7 @@ test("a light command reserves only its own memory, waiting, growing, or startin
 		LIGHT_MEMORY + COMMAND_MEMORY,
 	);
 	// No reservation exceeds what a small host asks of a full command.
-	const small: Host = { slots: 1, idleFloor: true, memory: () => ({ total: 2 * GiB, available: GiB / 2 }) };
+	const small: Host = { ...host, memory: () => ({ total: 2 * GiB, available: GiB / 2 }) };
 	expect(blocked(small, [{ number: 1, ...light }], 1, 0)).toBeUndefined();
 	// It stays with the ticket once admitted, for the gates behind it.
 	const line = testLine();
@@ -308,12 +317,42 @@ test("a state directory broken for another reason than a sandbox fails the gate"
 	expect(() => testLine(undefined, state)).toThrow();
 });
 
-test.skipIf(process.platform === "win32")("a user manager that never answers cannot hang the stop of a scope", () => {
-	const bin = tempDir();
-	writeFileSync(join(bin, "systemctl"), "#!/bin/sh\nexec sleep 600\n");
-	chmodSync(join(bin, "systemctl"), 0o755);
-	stubEnv("PATH", `${bin}:${process.env.PATH}`);
-	expect(() => stopScope("quest-gate-x.scope", 100)).toThrow("cannot confirm that quest-gate-x.scope stopped");
+/** A slice's cgroup directory with these scopes in it, each still holding processes or not. */
+function slice(scopes: Record<string, boolean>) {
+	const directory = tempDir();
+	for (const [name, populated] of Object.entries(scopes)) {
+		mkdirSync(join(directory, name));
+		writeFileSync(join(directory, name, "cgroup.kill"), "");
+		writeFileSync(join(directory, name, "cgroup.events"), `populated ${Number(populated)}\nfrozen 0\n`);
+	}
+	const killed = () => Object.keys(scopes).filter((name) => readFileSync(join(directory, name, "cgroup.kill"), "utf8"));
+	return { directory, killed };
+}
+
+test("stopping a scope kills it and those nested in it at any depth, but no other", () => {
+	const nested = ["quest-gate-a.scope", "quest-gate-a-1.scope", "quest-gate-a-1-2.scope"];
+	const { directory, killed } = slice(
+		Object.fromEntries([...nested, "quest-gate-ab.scope", "quest-gate-b.scope"].map((name) => [name, false])),
+	);
+	stopScope(join(directory, nested[1]!));
+	expect(killed()).toEqual(nested.slice(1));
+	stopScope(join(directory, nested[0]!));
+	expect(killed()).toEqual(nested);
+});
+
+test("a scope systemd already removed is stopped, and those nested in it are still killed", () => {
+	const { directory, killed } = slice({ "quest-gate-a-1.scope": false });
+	stopScope(join(directory, "quest-gate-a.scope"));
+	expect(killed()).toEqual(["quest-gate-a-1.scope"]);
+	expect(() => stopScope(join(directory, "missing", "quest-gate-a.scope"))).toThrow(/cannot confirm .* ENOENT/);
+});
+
+test("a scope that keeps its processes, or one nested in it, fails the stop", () => {
+	const { directory } = slice({ "quest-gate-a.scope": false, "quest-gate-a-1.scope": true });
+	expect(() => stopScope(join(directory, "quest-gate-a-1.scope"), 0)).toThrow("cannot confirm that");
+	expect(() => stopScope(join(directory, "quest-gate-a.scope"), 0)).toThrow(
+		"quest-gate-a-1.scope still holds processes",
+	);
 });
 
 test.if(REFUSES)("a line in a state directory that cannot be written is shared under TMPDIR, saying so once", () => {
@@ -339,7 +378,7 @@ test("concurrent processes never exceed the slots, and every one runs", async ()
 		`import { appendFileSync } from "node:fs";
 		import { admit, Line } from ${quote(fileURLToPath(new URL("../src/ci/gate.ts", import.meta.url)))};
 		const line = new Line("commands");
-		const host = { slots: 2, idleFloor: true, memory: () => ({ total: 1, available: 64 }) };
+		const host = { slots: 2, idleFloor: true, memory: () => ({ total: 1, available: 64 }), pressure: () => null };
 		const options = { waited: { load: 0, memory: 0, queue: 0 }, notice() {} };
 		const ticket = await admit(line, host, new AbortController().signal, options);
 		appendFileSync(${quote(log)}, "+");
@@ -380,6 +419,114 @@ test("a queued caller learns why it waits, starts once a slot frees, and leaves 
 	const cancelled = admit(line, host, stop.signal, { waited, notice: () => stop.abort("SIGTERM") });
 	expect(await cancelled.catch((error) => error)).toBeInstanceOf(Error);
 	expect(numbers(line)).toEqual([own]);
+});
+
+test("a saturated host holds a command with a free slot, but never the only one", () => {
+	const running = [{ number: 1, admitted: 0 }, { number: 2 }];
+	for (const idleFloor of [true, false]) {
+		const host = testHost({ slots: 8, idleFloor, cpu: STALLED });
+		expect(blocked(host, running, 2, 0)).toEqual({ reason: "load", ahead: 0, running: 1 });
+		// Work outside the gate may saturate the host for good, so one starts at a time, the first in line.
+		expect(blocked(host, [{ number: 1 }, { number: 2 }], 1, 0)).toBeUndefined();
+		expect(blocked(host, [{ number: 1 }, { number: 2 }], 2, 0)).toEqual({ reason: "load", ahead: 1, running: 0 });
+		expect(blocked(host, running, 2, 0, true)).toBeUndefined();
+		host.cpu = null;
+		expect(blocked(host, running, 2, 0)).toBeUndefined();
+	}
+	// A priority caller still waits for memory.
+	const full = testHost({ available: 0, cpu: STALLED });
+	expect(blocked(full, running, 2, 0, true)?.reason).toBe("memory");
+});
+
+test("what a saturated host held starts one at a time until its long average eases", () => {
+	const host = testHost({ slots: 8, cpu: { avg10: 5, avg60: 30 } });
+	const tickets: Ticket[] = [{ number: 1, admitted: -RAMP_MS }, { number: 2 }, { number: 3 }];
+	const starts = (now: number) =>
+		tickets
+			.filter(({ number, admitted }) => admitted === undefined && !blocked(host, tickets, number, now))
+			.map(({ number }) => number);
+	expect(starts(0)).toEqual([2]);
+	tickets[1]!.admitted = 0;
+	expect(starts(SETTLE_MS - 1)).toEqual([]);
+	expect(starts(SETTLE_MS)).toEqual([3]);
+	host.cpu = { avg10: 5, avg60: 14.99 };
+	expect(starts(0)).toEqual([3]);
+	tickets[1]!.admitted = undefined;
+	expect(starts(0)).toEqual([2, 3]);
+});
+
+test("CPUs are saturated by a spike, or by a lower level both averages hold", () => {
+	const cases: [Pressure | null, boolean][] = [
+		[null, false],
+		[{ avg10: 40, avg60: 0 }, true],
+		[{ avg10: 39.99, avg60: 14.99 }, false],
+		[{ avg10: 15, avg60: 15 }, true],
+		// Ended, whatever the long average still remembers.
+		[{ avg10: 14.99, avg60: 90 }, false],
+		[{ load1: 2, load5: 0 }, true],
+		[{ load1: 1.99, load5: 1.49 }, false],
+		[{ load1: 1.5, load5: 1.5 }, true],
+		[{ load1: 1.49, load5: 9 }, false],
+	];
+	for (const [pressure, expected] of cases) expect([pressure, saturated(pressure)]).toEqual([pressure, expected]);
+});
+
+test("a burst of stalls holds the gate within seconds, and releases it once, soon after it ends", () => {
+	/** When `saturated` changes, in seconds, for a host fully stalled for its first `burst` of 120, as Linux averages it. */
+	const changes = (burst: number) => {
+		const pressure = { avg10: 0, avg60: 0 };
+		const found: number[] = [];
+		for (let at = 2; at <= 120; at += 2) {
+			const before = saturated(pressure);
+			const stalled = at <= burst ? 100 : 0;
+			pressure.avg10 += (stalled - pressure.avg10) * (1 - Math.exp(-2 / 10));
+			pressure.avg60 += (stalled - pressure.avg60) * (1 - Math.exp(-2 / 60));
+			if (saturated(pressure) !== before) found.push(at);
+		}
+		return found;
+	};
+	expect(changes(4)).toEqual([]);
+	// The 60-second average alone would first show it at 10 seconds.
+	expect(changes(20)).toEqual([6, 38]);
+	expect(changes(60)).toEqual([6, 80]);
+});
+
+test("CPU pressure reads Linux's stalls, and macOS's load per CPU", () => {
+	const file = join(tempDir(), "cpu");
+	expect(linuxPressure(file)).toBeNull();
+	const full = "full avg10=0.00 avg60=0.00 avg300=0.00 total=0";
+	writeFileSync(file, `some avg10=50.50 avg60=7.02 avg300=3.10 total=10018168115\n${full}\n`);
+	expect(linuxPressure(file)).toEqual({ avg10: 50.5, avg60: 7.02 });
+	writeFileSync(file, `${full}\n`);
+	expect(() => linuxPressure(file)).toThrow("cannot read CPU pressure");
+	// The 15-CPU Mac of issue 2493.
+	expect(darwinPressure([43.61, 30, 9], 15)).toEqual({ load1: 2.91, load5: 2 });
+	if (process.platform === "win32") expect(thisHost.pressure()).toBeNull();
+	if (process.platform === "darwin")
+		expect(thisHost.pressure()).toEqual({ load1: expect.any(Number), load5: expect.any(Number) });
+});
+
+test("a gate held by CPU pressure says so and logs the wait", async () => {
+	const { logs } = hostMetricsConfig(true);
+	const host = testHost({ cpu: STALLED });
+	const line = new Line("commands");
+	line.admit(line.take());
+	const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => {
+		host.cpu = null;
+		return true;
+	});
+	try {
+		expect(await gate([process.execPath, "-e", "0"], { host })).toBe(0);
+		expect(stderr.mock.calls.map(([text]) => text)).toEqual([
+			"quest gate: waiting for CPU pressure to ease (0 waiting ahead, 1 running)\n",
+		]);
+	} finally {
+		stderr.mockRestore();
+	}
+	const [logged] = hostRuns(logs);
+	if (logged?.kind !== "gate") throw new Error("expected a gate run");
+	expect(logged.waited!.load).toBeGreaterThan(0);
+	expect(logged).toMatchObject({ waitReason: "load", waited: { memory: 0, queue: 0 } });
 });
 
 test("a cap on the cgroup commands run in bounds their memory, whose file cache counts as free", () => {
@@ -760,11 +907,48 @@ describe.skipIf(process.platform === "win32")("an outermost gate owning a proces
 	});
 });
 
+/** Leaves this process a user bus that fails every call. */
+function brokenBus() {
+	const bin = tempDir();
+	writeFileSync(join(bin, "systemctl"), "#!/bin/sh\nexit 1\n");
+	chmodSync(join(bin, "systemctl"), 0o755);
+	stubEnv("PATH", `${bin}:${process.env.PATH}`);
+}
+
 describe.if(process.platform === "linux")("a systemd scope", () => {
 	test("also stops a descendant that left its process group", async () => {
 		const { command, pid } = descendant(tempDir(), "exit 3", { leave: true });
-		expect(await supervise(command, process.env, cancellation().cancel, { unit: scopeUnit() })).toBe(3);
+		const unit = scopeUnit()!;
+		// Its teardown never asks the user bus, which a busy host may leave unanswered.
+		brokenBus();
+		expect(await supervise(command, process.env, cancellation().cancel, { unit })).toBe(3);
 		expect(stopped(pid())).toBe(true);
+	});
+
+	test("also stops the scopes of nested gates its command left running", async () => {
+		const dir = tempDir();
+		const ready = join(dir, "ready");
+		spawnSync("mkfifo", [ready]);
+		const leaf = join(dir, "leaf.sh");
+		writeFileSync(leaf, `echo $$ > ${quote(ready)}; exec sleep 1000`);
+		const gate = [process.execPath, config, bin, "gate"];
+		const inner = [...gate, ...gate, "/bin/sh", leaf].map(quote).join(" ");
+		const pid = join(dir, "pid");
+		const script = `${inner} & read -r pid < ${quote(ready)}; echo $pid > ${quote(pid)}; exit 3`;
+		const command = ["/bin/sh", "-c", script];
+		const unit = scopeUnit()!;
+		const env = { ...process.env, QUEST_GATE_ADMITTED: "1" };
+		expect(await supervise(command, env, cancellation().cancel, { unit })).toBe(3);
+		expect(stopped(Number(readFileSync(pid, "utf8")))).toBe(true);
+	});
+
+	test.each([
+		["exit 7", "exited with status 7"],
+		["kill -KILL $$", "was killed by SIGKILL"],
+	])("that cannot be confirmed stopped after `%s` fails naming that end", async (script, ended) => {
+		const unit = join(tempDir(), "missing", basename(scopeUnit()!));
+		const result = supervise(["/bin/sh", "-c", script], process.env, cancellation().cancel, { unit });
+		await expect(result).rejects.toThrow(new RegExp(`^cannot confirm that .*; the command itself ${ended}$`));
 	});
 
 	test("outlives a killed gate only until the next one reads the line", async () => {
@@ -779,6 +963,8 @@ describe.if(process.platform === "linux")("a systemd scope", () => {
 		child.kill("SIGKILL");
 		await once(child, "exit");
 		expect(stopped(pid)).toBe(false);
+		// The ticket alone tells the reader where the scope is.
+		brokenBus();
 		expect(numbers(testLine(undefined, state))).toEqual([]);
 		expect(stopped(pid)).toBe(true);
 	});

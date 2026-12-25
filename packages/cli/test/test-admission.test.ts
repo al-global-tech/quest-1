@@ -1,7 +1,7 @@
 // quest test's scheduling: how it admits its tasks through the host's gate line, shares workers among them, and tells
 // an entered dev shell that holds a task's own.
 
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
@@ -14,10 +14,11 @@ import { jsFiles } from "./js-fixture";
 // The tasks and the stub Nix are shell scripts.
 const posix = process.platform !== "win32";
 
-const { memory } = thisHost;
-afterEach(() => {
-	thisHost.memory = memory;
+const { memory, pressure } = thisHost;
+beforeEach(() => {
+	thisHost.pressure = () => null;
 });
+afterEach(() => Object.assign(thisHost, { memory, pressure }));
 
 function write(dir: string, files: Record<string, string>): void {
 	for (const [path, text] of Object.entries(files)) {
