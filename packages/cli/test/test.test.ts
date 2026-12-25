@@ -4092,6 +4092,7 @@ test.if(posix)(
 						PATH: stablePath,
 						XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
 						XDG_CACHE_HOME: cacheHome,
+						QUEST_GATE_ADMITTED: "1",
 						...extraEnv,
 					},
 					now: () => 0,
