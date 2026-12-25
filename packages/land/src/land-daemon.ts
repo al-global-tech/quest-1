@@ -135,7 +135,15 @@ export function save(path: string, value: unknown, backup = false): void {
 /** The own queue's state, the one file kept with a backup: losing it would forget a landing in progress. */
 export const QUEUE_STATE = "queue.json";
 /** The state files a daemon rebuilds from GitHub, at worst repeating a comment, a filing, or an alert. */
-const CACHES = ["watch.json", "queue-checks.json", "runner-health.json", "red.json", "landing.json", "alerts.json"];
+const CACHES = [
+	"watch.json",
+	"queue-checks.json",
+	"runner-health.json",
+	"red.json",
+	"landing.json",
+	"alerts.json",
+	"dependabot.json",
+];
 
 /** Whether `path` holds a JSON object, as every state file here does. */
 function readable(path: string): boolean {

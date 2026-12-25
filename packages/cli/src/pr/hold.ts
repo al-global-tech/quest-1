@@ -297,7 +297,11 @@ export interface LandRequest {
 	direct?: boolean;
 	/** No person picked it, so refuse a PR that carries {@link AWAITING_PICK_LABEL}; a person's pick removes that label. */
 	unpicked?: boolean;
+	/** The base the caller judged `sha` for, so refuse a PR on any other. */
+	base?: string;
 	check: LandingCheck;
+	/** Awaited once every gate has passed, just before GitHub is asked to land `sha`. Throwing stops the landing. */
+	requesting?(): Promise<void>;
 	picked?(repositoryId: number, repository: string, head: string): void;
 }
 
@@ -318,6 +322,8 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 	const labels = new Labels(pr, deps);
 	const current = (snapshot: Snapshot) => {
 		headAt(snapshot, sha);
+		if (request.base !== undefined && snapshot.base !== request.base)
+			throw new Refusal(`${snapshot.url} was judged for ${request.base}, but is now on ${snapshot.base}`);
 		if (unpicked && snapshot.awaitingPick)
 			throw new Refusal(
 				`${snapshot.url} is labeled ${AWAITING_PICK_LABEL} since quest ready dropped its ## Waiting section, so a person picks it with quest merge, without --auto, or removes the label`,
@@ -422,7 +428,9 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 					`Deleting ${path} would break quest check on ${trunk}. Fix these on ${trunk} before landing:\n${problems.map(formatFinding).join("\n")}`,
 				);
 		});
-		return kind === "none" ? fresh : readyToLand();
+		const ready = kind === "none" ? fresh : await readyToLand();
+		await request.requesting?.();
+		return ready;
 	};
 	if (gated) {
 		if (named !== undefined) deps.warn(`${snapshot.url} lands through quest land, which applies its own merge method`);

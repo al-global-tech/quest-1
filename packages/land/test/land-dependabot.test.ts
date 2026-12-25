@@ -1,0 +1,547 @@
+// `quest-land --dependabot` against a fake of the GitHub records it reads: PRs, their timelines, and branch pushes.
+import { beforeEach, describe, expect, test } from "bun:test";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tempDir } from "@kixel-ai/quest-cli/test/fixture";
+import type { Finding } from "@kixel-ai/quest-core/rules";
+import type { GitHubDependencies } from "@kixel-ai/quest-github/client";
+import { pin } from "@kixel-ai/quest-github/land";
+import { DEPENDABOT_STATE, Dependabot, REFUSAL_TTL } from "../src/land-dependabot";
+
+const REPOSITORY = { owner: "upstream", repo: "project" };
+const [A, B, C] = ["a", "b", "c"].map((digit) => digit.repeat(40)) as [string, string, string];
+const MINUTE = 60_000;
+const START = Date.parse("2026-12-01T12:00:00Z");
+
+interface Pull {
+	number: number;
+	head: string;
+	base: string;
+	author: string;
+	draft: boolean;
+	state: "OPEN" | "CLOSED" | "MERGED";
+	files: string[];
+	/** Who made its last commit. */
+	committer: string;
+	labels: string[];
+	updated: number;
+	armed?: { at: number; body: string };
+	queued?: number;
+	/** When each request to land it was made. */
+	picks: number[];
+	pushes: { sha: string; at: number }[];
+	/** The conclusion of each head's one check; it is still running when absent. */
+	checks: Record<string, "SUCCESS" | "FAILURE">;
+}
+
+/** One base's GitHub, on GitHub's merge queue or the watcher's own. */
+class Fake {
+	now = START;
+	pulls: Pull[] = [];
+	readonly mutations: string[] = [];
+	readonly requests: string[] = [];
+	findings: Finding[] = [];
+	/** Called as each request arrives, with its path or GraphQL operation. */
+	before: (request: string) => void = () => {};
+	/** Rules beyond the queue's own. */
+	extra: object[] = [];
+
+	constructor(readonly mode: "github" | "own") {}
+
+	open(change: Partial<Pull> = {}): Pull {
+		const pull: Pull = {
+			number: this.pulls.length + 1,
+			head: A,
+			base: "main",
+			author: "dependabot[bot]",
+			draft: false,
+			state: "OPEN",
+			files: ["Cargo.lock"],
+			committer: "dependabot[bot]",
+			labels: [],
+			updated: this.now,
+			picks: [],
+			pushes: [{ sha: A, at: this.now - MINUTE }],
+			checks: {},
+			...change,
+		};
+		this.pulls.push(pull);
+		return pull;
+	}
+
+	/** A push, across which GitHub keeps auto-merge. */
+	push(pull: Pull, head: string, change: Partial<Pull> = {}): void {
+		this.now += MINUTE;
+		Object.assign(pull, { head, updated: this.now, queued: undefined, ...change });
+		pull.pushes.push({ sha: head, at: this.now });
+		this.now += MINUTE;
+	}
+
+	/** A person's request on the current head. */
+	pick(pull: Pull): void {
+		this.now += MINUTE;
+		this.arm(pull, this.mode === "own" ? pin(pull.head) : "");
+	}
+
+	private arm(pull: Pull, body: string): void {
+		pull.armed = { at: this.now, body };
+		pull.picks.push(this.now);
+		pull.updated = this.now;
+	}
+
+	get deps(): GitHubDependencies {
+		return {
+			token: "fake",
+			quota: "wait",
+			now: () => this.now,
+			sleep: async () => {},
+			warn: () => {},
+			fetch: (async (input, init) => {
+				const url = new URL(String(input));
+				if (url.pathname !== "/graphql") {
+					this.requests.push(url.pathname);
+					this.before(url.pathname);
+					return this.rest(url);
+				}
+				const { query, variables } = JSON.parse(String(init?.body));
+				const name = /^\s*mutation[^{]*\{\s*(\w+)/.exec(query)?.[1] ?? /query (\w+)/.exec(query)?.[1] ?? query;
+				this.requests.push(name);
+				this.before(name);
+				return Response.json(this.graphql(name, query, variables));
+			}) as typeof fetch,
+		};
+	}
+
+	private rest(url: URL): Response {
+		const tail = url.pathname.replace("/repos/upstream/project", "");
+		if (tail === "") return Response.json({ id: 1, full_name: "upstream/project", default_branch: "main" });
+		if (tail === "/branches/main") return Response.json({ protected: true, protection: { enabled: false } });
+		if (tail === "/rules/branches/main")
+			return Response.json([
+				this.mode === "github"
+					? { type: "merge_queue" }
+					: {
+							type: "required_status_checks",
+							parameters: { required_status_checks: [{ context: "quest land" }] },
+						},
+				...this.extra,
+			]);
+		if (tail.startsWith("/collaborators/")) return Response.json({ permission: "none", role_name: "none" });
+		if (tail === "/pulls")
+			return Response.json(
+				this.pulls
+					.filter((pull) => pull.state === "OPEN" && pull.base === url.searchParams.get("base"))
+					.map((pull) => this.row(pull)),
+			);
+		if (tail === "/activity") {
+			const pull = this.pulls.find((each) => `topic-${each.number}` === url.searchParams.get("ref"))!;
+			return Response.json(
+				[...pull.pushes].reverse().map(({ sha, at }) => ({
+					activity_type: "force_push",
+					after: sha,
+					timestamp: new Date(at).toISOString(),
+				})),
+			);
+		}
+		if (tail.startsWith("/compare/")) {
+			const pull = this.pulls.find(({ head }) => tail.endsWith(head))!;
+			return Response.json({
+				status: "ahead",
+				merge_base_commit: { sha: C },
+				files: pull.files.map((filename) => ({ filename, status: "modified" })),
+			});
+		}
+		const [, number, part] = /^\/pulls\/(\d+)(?:\/(\w+))?$/.exec(tail) ?? [];
+		const pull = this.pulls.find((each) => each.number === Number(number));
+		if (!pull) return Response.json({ message: `Not Found: ${tail}` }, { status: 404 });
+		if (part === "files") return Response.json(pull.files.map((filename) => ({ filename })));
+		if (part === "commits")
+			return Response.json([
+				{
+					sha: pull.head,
+					author: { login: pull.committer },
+					committer: { login: "web-flow" },
+					commit: { verification: { verified: true } },
+				},
+			]);
+		return Response.json(this.row(pull));
+	}
+
+	private row(pull: Pull) {
+		const repo = { id: 1, full_name: "upstream/project" };
+		return {
+			number: pull.number,
+			node_id: `PR_${pull.number}`,
+			state: pull.state === "OPEN" ? "open" : "closed",
+			merged: pull.state === "MERGED",
+			draft: pull.draft,
+			body: "",
+			user: { login: pull.author, type: "Bot" },
+			author_association: "NONE",
+			head: { sha: pull.head, ref: `topic-${pull.number}`, repo },
+			base: { ref: pull.base, repo },
+			auto_merge: pull.armed ? { merge_method: "squash" } : null,
+			updated_at: new Date(pull.updated).toISOString(),
+			changed_files: pull.files.length,
+			commits: 1,
+		};
+	}
+
+	private graphql(name: string, query: string, variables: Record<string, unknown>): object {
+		const pull = this.pulls.find((each) => `PR_${each.number}` === variables.id || each.number === variables.number)!;
+		const empty = { pageInfo: { hasNextPage: false, hasPreviousPage: false, endCursor: null }, nodes: [] };
+		const entry = () => (pull.queued ? { id: "MQE", state: "QUEUED", pullRequest: { headRefOid: pull.head } } : null);
+		const live = () => ({
+			number: pull.number,
+			id: `PR_${pull.number}`,
+			url: `https://github.com/upstream/project/pull/${pull.number}`,
+			body: "",
+			isDraft: pull.draft,
+			author: { __typename: "Bot", login: "dependabot" },
+			baseRepository: { databaseId: 1 },
+			state: pull.state,
+			merged: pull.state === "MERGED",
+			updatedAt: new Date(pull.updated).toISOString(),
+			baseRefName: pull.base,
+			baseRefOid: C,
+			headRefName: `topic-${pull.number}`,
+			headRefOid: pull.head,
+			headRepository: { nameWithOwner: "upstream/project" },
+			mergeStateStatus: pull.checks[pull.head] === "SUCCESS" ? "CLEAN" : "BLOCKED",
+			reviewDecision: null,
+			isMergeQueueEnabled: this.mode === "github",
+			isInMergeQueue: pull.queued !== undefined,
+			mergeQueueEntry: entry(),
+			autoMergeRequest: pull.armed
+				? { enabledAt: new Date(pull.armed.at).toISOString(), commitBody: pull.armed.body }
+				: null,
+			labels: { nodes: pull.labels.map((label) => ({ name: label })) },
+			timelineItems: { nodes: [] },
+			claim: { nodes: [] },
+			picks: { nodes: pull.picks.map((at) => ({ createdAt: new Date(at).toISOString() })) },
+		});
+		const changed = () => ({
+			data: { [name]: { mergeQueueEntry: entry(), pullRequest: live(), clientMutationId: null } },
+		});
+		switch (name) {
+			case "HoldOwnership":
+				return {
+					data: { repository: { id: "R", databaseId: 1, active: null, awaitingPick: null, pullRequest: live() } },
+				};
+			case "DependabotPicks":
+			case "LandingState":
+				return { data: { node: live() } };
+			case "ReviewStatuses":
+				return { data: { repository: { pullRequest: { commits: empty } } } };
+			case "disablePullRequestAutoMerge":
+				if (!pull.armed) return { errors: [{ type: "UNPROCESSABLE", message: "auto-merge is not enabled" }] };
+				pull.armed = undefined;
+				this.mutations.push(`disarm ${pull.number}`);
+				return changed();
+			case "enablePullRequestAutoMerge":
+			case "enqueuePullRequest":
+				expect(variables.sha).toBe(pull.head);
+				this.mutations.push(`${name === "enqueuePullRequest" ? "enqueue" : "arm"} ${pull.number} ${pull.head[0]}`);
+				if (name === "enqueuePullRequest") {
+					pull.queued = this.now;
+					pull.picks.push(this.now);
+				} else this.arm(pull, typeof variables.body === "string" ? variables.body : "");
+				return changed();
+		}
+		const [, number] = /\bp(\d+): pullRequest\(/.exec(query) ?? [];
+		if (number) {
+			const { head } = this.pulls.find((each) => each.number === Number(number))!;
+			const commits = { nodes: [{ commit: { oid: head, committedDate: new Date(START).toISOString() } }] };
+			const activity = { headRefOid: head, commits, reviews: empty, reviewThreads: empty, comments: empty };
+			return { data: { repository: { [`p${number}`]: activity } } };
+		}
+		if (query.includes("statusCheckRollup")) {
+			const conclusion = this.pulls.map((each) => each.checks[String(variables.oid)]).find(Boolean);
+			const run = {
+				__typename: "CheckRun",
+				databaseId: 1,
+				name: "test",
+				status: conclusion ? "COMPLETED" : "IN_PROGRESS",
+				conclusion: conclusion ?? null,
+				completedAt: conclusion ? new Date(START).toISOString() : null,
+				detailsUrl: "https://ci.test/1",
+				checkSuite: { databaseId: 1, status: "COMPLETED", app: { databaseId: 1 }, workflowRun: null },
+			};
+			return { data: { repository: { object: { statusCheckRollup: { contexts: { ...empty, nodes: [run] } } } } } };
+		}
+		throw new Error(`unexpected query: ${query}`);
+	}
+}
+
+describe.each(["github", "own"] as const)("on the %s queue", (mode) => {
+	let fake: Fake;
+	let state: string;
+	let deny: string[];
+	let step: Dependabot;
+	/** A daemon started on the same state. */
+	const restart = () => {
+		step = new Dependabot({
+			repository: REPOSITORY,
+			base: "main",
+			state,
+			deny,
+			check: async () => fake.findings,
+		});
+	};
+	/** One pass a minute after the last, returning what it logged. */
+	const pass = async () => {
+		fake.now += MINUTE;
+		return step.pass(fake.deps);
+	};
+	const recorded = () => JSON.parse(readFileSync(join(state, DEPENDABOT_STATE), "utf8"));
+
+	beforeEach(() => {
+		fake = new Fake(mode);
+		state = tempDir();
+		deny = [];
+		restart();
+	});
+
+	test("requests a head once, pinned for the own queue, and leaves other PRs alone", async () => {
+		const pull = fake.open();
+		fake.open({ author: "octocat" });
+		fake.open({ author: "renovate[bot]" });
+		fake.open({ draft: true });
+		fake.open({ base: "dev" });
+		expect(await pass()).toEqual([`dependabot 1 ${A}: armed`]);
+		expect(pull.armed?.body).toBe(mode === "own" ? pin(A) : "");
+		expect(await pass()).toEqual([]);
+		restart();
+		expect(await pass()).toEqual([]);
+		expect(fake.mutations).toEqual(["arm 1 a"]);
+	});
+
+	test("logs a handoff once and reads the PR again only once its head or the rules change", async () => {
+		deny = ["**/Cargo.lock"];
+		restart();
+		const pull = fake.open();
+		expect(await pass()).toEqual([expect.stringContaining("needs a maintainer: it changes Cargo.lock")]);
+		const reads = () => fake.requests.filter((path) => path.endsWith("/files")).length;
+		expect(await pass()).toEqual([]);
+		expect(reads()).toBe(1);
+		fake.extra = [{ type: "deletion" }];
+		expect(await pass()).toEqual([]);
+		expect(reads()).toBe(2);
+		fake.push(pull, B, { files: ["package.json"] });
+		expect(await pass()).toEqual([`dependabot 1 ${B}: armed`]);
+	});
+
+	test("one PR it cannot vouch for leaves the rest to go on", async () => {
+		const pull = fake.open();
+		fake.open({ head: B, pushes: [{ sha: B, at: START }] });
+		fake.before = (path) => {
+			if (path.endsWith("/pulls/1/files")) pull.head = C;
+		};
+		expect(await pass()).toEqual([expect.stringContaining("head moved"), `dependabot 2 ${B}: armed`]);
+	});
+
+	test.each(["HoldOwnership", "DependabotPicks"])("a retarget before %s requests nothing", async (operation) => {
+		const pull = fake.open();
+		fake.before = (request) => {
+			if (request === operation) pull.base = "dev";
+		};
+		expect(await pass()).toHaveLength(1);
+		expect(fake.mutations).toEqual([]);
+	});
+
+	test("a held PR is requested once the hold clears", async () => {
+		const pull = fake.open({ labels: ["quest:active"] });
+		expect(await pass()).toEqual([expect.stringContaining("is held by quest:active")]);
+		expect(await pass()).toEqual([]);
+		Object.assign(pull, { labels: [], updated: fake.now });
+		await pass();
+		expect(fake.mutations).toEqual(["arm 1 a"]);
+	});
+
+	test("a failed check is refused without spending the head, which a passing rerun requests once", async () => {
+		const pull = fake.open({ checks: { [A]: "FAILURE" } });
+		expect(await pass()).toEqual([expect.stringContaining("failed a check")]);
+		pull.checks[A] = "SUCCESS";
+		fake.now += REFUSAL_TTL;
+		await pass();
+		await pass();
+		expect(fake.mutations).toEqual([mode === "own" ? "arm 1 a" : "enqueue 1 a"]);
+	});
+
+	test("a quest check finding is refused", async () => {
+		fake.open();
+		fake.findings = [{ path: "quest/a.md", line: null, message: "broken" }];
+		expect(await pass()).toEqual([expect.stringContaining("fails quest check")]);
+		expect(fake.mutations).toEqual([]);
+	});
+
+	test("a head dequeued since is not requested again, even after a restart, a reopen, or a push back to it", async () => {
+		const pull = fake.open();
+		await pass();
+		pull.armed = undefined;
+		await pass();
+		restart();
+		await pass();
+		pull.state = "CLOSED";
+		await pass();
+		pull.state = "OPEN";
+		await pass();
+		expect(fake.mutations).toEqual(["arm 1 a"]);
+		fake.push(pull, B);
+		await pass();
+		pull.armed = undefined;
+		fake.push(pull, A);
+		await pass();
+		expect(fake.mutations).toEqual(["arm 1 a", "arm 1 b"]);
+	});
+
+	test("heads are kept while a PR is closed, and forgotten once it merges", async () => {
+		const closed = fake.open();
+		const merged = fake.open({ head: B, pushes: [{ sha: B, at: START }] });
+		await pass();
+		closed.state = "CLOSED";
+		merged.state = "MERGED";
+		await pass();
+		expect(recorded()).toEqual({ 1: [A] });
+		const reads = fake.requests.length;
+		await pass();
+		// A closed PR is not asked about again.
+		expect(fake.requests.slice(reads)).toEqual(["/repos/upstream/project/pulls"]);
+	});
+
+	test("a crash around the request never repeats it", async () => {
+		fake.open();
+		fake.before = (request) => {
+			if (request !== "enablePullRequestAutoMerge") return;
+			// Saved before GitHub is asked.
+			expect(recorded()).toEqual({ 1: [A] });
+			throw new TypeError("fetch failed");
+		};
+		const sleep = () => Promise.reject(new DOMException("stopped", "AbortError"));
+		await expect(step.pass({ ...fake.deps, sleep })).rejects.toThrow("stopped");
+		fake.before = () => {};
+		restart();
+		await pass();
+		expect(fake.mutations).toEqual([]);
+	});
+
+	test("a person's pick, made and withdrawn between passes, is never remade", async () => {
+		const pull = fake.open();
+		fake.pick(pull);
+		pull.armed = undefined;
+		fake.now += MINUTE;
+		expect(await pass()).toEqual([expect.stringContaining("already requested")]);
+		expect(recorded()).toEqual({ 1: [A] });
+		fake.push(pull, B);
+		await pass();
+		expect(fake.mutations).toEqual(["arm 1 b"]);
+	});
+
+	test("a person's pick made while the gates run is left alone", async () => {
+		const pull = fake.open();
+		let picked = false;
+		fake.before = (request) => {
+			if (request !== "DependabotPicks" || picked) return;
+			picked = true;
+			fake.pick(pull);
+			fake.now += MINUTE;
+		};
+		expect(await pass()).toEqual([expect.stringContaining("already requested")]);
+		expect(fake.mutations).toEqual([]);
+		expect(pull.armed).toBeDefined();
+	});
+
+	test("waits while GitHub has not listed the push an earlier pick must be told from", async () => {
+		const pull = fake.open();
+		fake.pick(pull);
+		pull.armed = undefined;
+		fake.push(pull, B);
+		const pushed = pull.pushes.pop()!;
+		expect(await pass()).toEqual([expect.stringContaining("cannot tell yet")]);
+		pull.pushes.push(pushed);
+		await pass();
+		expect(fake.mutations).toEqual(["arm 1 b"]);
+	});
+
+	test("a push over a request replaces it when eligible, even one a person made", async () => {
+		const pull = fake.open();
+		fake.pick(pull);
+		await pass();
+		expect(fake.mutations).toEqual([]);
+		fake.push(pull, B);
+		expect(await pass()).toEqual([
+			`dependabot 1 ${B}: turned off the auto-merge enabled on ${A}`,
+			`dependabot 1 ${B}: armed`,
+		]);
+		expect(fake.mutations).toEqual(["disarm 1", "arm 1 b"]);
+	});
+
+	test.each([
+		["refused", { committer: "octocat" }],
+		["held", { labels: ["quest:active"] }],
+	])("a push over a request turns it off when the PR is %s, and leaves a person's new one", async (_, change) => {
+		const pull = fake.open();
+		await pass();
+		fake.push(pull, B, change);
+		await pass();
+		expect(fake.mutations).toEqual(["arm 1 a", "disarm 1"]);
+		expect(pull.armed).toBeUndefined();
+		fake.pick(pull);
+		await pass();
+		await pass();
+		expect(fake.mutations).toEqual(["arm 1 a", "disarm 1"]);
+		expect(pull.armed).toBeDefined();
+	});
+
+	test("turns off only the request it read", async () => {
+		const pull = fake.open();
+		await pass();
+		fake.push(pull, B);
+		let reads = 0;
+		fake.before = (request) => {
+			// A person arms the new head between the two reads.
+			if (request === "DependabotPicks" && ++reads === 2) fake.pick(pull);
+		};
+		await pass();
+		expect(fake.mutations).toEqual(["arm 1 a"]);
+		expect(pull.armed).toBeDefined();
+	});
+
+	test("leaves a head the watcher pushed for its own pick", async () => {
+		const pull = fake.open();
+		await pass();
+		fake.push(pull, B);
+		writeFileSync(join(state, "retry-1.json"), JSON.stringify({ pick: "p", heads: [B], retried: false }));
+		expect(await pass()).toEqual([]);
+		expect(fake.mutations).toEqual(["arm 1 a"]);
+	});
+});
+
+test("waits while GitHub cannot tell which head auto-merge was enabled on", async () => {
+	const fake = new Fake("github");
+	const pull = fake.open();
+	const options = { repository: REPOSITORY, base: "main", state: tempDir(), deny: [], check: async () => [] };
+	const step = new Dependabot(options);
+	fake.pick(pull);
+	fake.push(pull, B);
+	const pushed = pull.pushes.pop()!;
+	expect(await step.pass(fake.deps)).toEqual([expect.stringContaining("waiting for GitHub to tell")]);
+	expect(fake.mutations).toEqual([]);
+	pull.pushes.push(pushed);
+	await step.pass(fake.deps);
+	expect(fake.mutations).toEqual(["disarm 1", "arm 1 b"]);
+});
+
+test("a base no queue tests gets no request", async () => {
+	const fake = new Fake("own");
+	fake.open();
+	const deps = fake.deps;
+	const check = { type: "required_status_checks", parameters: { required_status_checks: [{ context: "CI" }] } };
+	const fetch = (async (input, init) =>
+		String(input).includes("/rules/branches/")
+			? Response.json([check])
+			: deps.fetch(input, init)) as typeof globalThis.fetch;
+	const options = { repository: REPOSITORY, base: "main", state: tempDir(), deny: [], check: async () => [] };
+	expect(await new Dependabot(options).pass({ ...deps, fetch })).toEqual([]);
+	expect(fake.mutations).toEqual([]);
+});
