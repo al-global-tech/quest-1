@@ -249,8 +249,17 @@ const THREADS = `query($id: ID!, $after: String) {
 	node(id: $id) { ... on PullRequest { reviewThreads(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { isResolved } } } }
 }`;
 
+/** Whether a base with `rules` requires a PR's review threads resolved. */
+export const resolvesThreads = (rules: ObjectValue[]): boolean =>
+	rules.some(
+		(rule) =>
+			rule.type === "pull_request" &&
+			rule.parameters != null &&
+			object(rule.parameters).required_review_thread_resolution === true,
+	);
+
 /** How many of a PR's review threads are unresolved. */
-async function unresolved(github: GitHub, id: string): Promise<number> {
+export async function unresolved(github: GitHub, id: string): Promise<number> {
 	let count = 0;
 	for (let after: string | null = null; ; ) {
 		const threads = object(object(object((await github.graphql(THREADS, { id, after })).node).reviewThreads));
@@ -406,12 +415,7 @@ export async function resolveQueue(
 		);
 	}
 	await fastForwards(github, repository, ref, needs);
-	const resolution = needs.rules.some(
-		(rule) =>
-			rule.type === "pull_request" &&
-			rule.parameters != null &&
-			object(rule.parameters).required_review_thread_resolution === true,
-	);
+	const resolution = resolvesThreads(needs.rules);
 	const baseChecks = needs.checks.filter((check) => check.name !== LAND_CHECK);
 	const { admission, warnings } = admissionChecks(baseChecks, candidateChecks ?? [], `${name}'s ${ref}`);
 	for (const warning of warnings) deps.warn(warning);

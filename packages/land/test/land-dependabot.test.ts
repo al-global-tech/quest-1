@@ -48,6 +48,10 @@ class Fake {
 	extra: object[] = [];
 	/** GitHub's refusal of a landing request, if it refuses. */
 	refuse?: string;
+	/** The base's `quest.toml`. */
+	manifest?: string;
+	/** Unresolved review threads on each PR. */
+	threads = 0;
 
 	constructor(readonly mode: "github" | "own") {}
 
@@ -246,6 +250,12 @@ class Fake {
 				return {
 					data: { repository: { id: "R", databaseId: 1, active: null, awaitingPick: null, pullRequest: live() } },
 				};
+			case "FileTexts":
+				return {
+					data: {
+						repository: { f0: this.manifest === undefined ? null : { text: this.manifest, isTruncated: false } },
+					},
+				};
 			case "DependabotPicks":
 			case "LandingState":
 				return { data: { viewer: { login: "gate[bot]" }, node: live() } };
@@ -270,6 +280,10 @@ class Fake {
 					pull.picks.push({ at: this.now, by: "gate", queued: true });
 				} else this.arm(pull, typeof variables.body === "string" ? variables.body : "", "gate");
 				return changed();
+		}
+		if (query.includes("reviewThreads(first: 100, after: $after)")) {
+			const nodes = Array.from({ length: this.threads }, () => ({ isResolved: false }));
+			return { data: { node: { reviewThreads: { ...empty, nodes } } } };
 		}
 		const [, number] = /\bp(\d+): pullRequest\(/.exec(query) ?? [];
 		if (number) {
@@ -413,6 +427,27 @@ describe.each(["github", "own"] as const)("on the %s queue", (mode) => {
 		const pull = fake.open({ reviewDecision: "CHANGES_REQUESTED" });
 		expect(await pass()).toEqual([expect.stringContaining("a reviewer requested changes")]);
 		Object.assign(pull, { reviewDecision: undefined, updated: fake.now });
+		await pass();
+		expect(fake.mutations).toEqual(["arm 1 a"]);
+	});
+
+	test("an unresolved thread refuses a PR without spending its head, where the base requires resolution", async () => {
+		fake.open();
+		fake.threads = 1;
+		fake.extra = [{ type: "pull_request", parameters: { required_review_thread_resolution: true } }];
+		expect(await pass()).toEqual([expect.stringContaining("unresolved review threads")]);
+		fake.threads = 0;
+		fake.now += REFUSAL_TTL;
+		await pass();
+		expect(fake.mutations).toEqual(["arm 1 a"]);
+	});
+
+	test("a base that opts out of unpicked landings gets none until it opts back in", async () => {
+		fake.open();
+		fake.manifest = "[repo]\nauto_merge = false\n";
+		expect(await pass()).toEqual([expect.stringContaining("sets [repo] auto_merge = false")]);
+		expect(await pass()).toEqual([]);
+		fake.manifest = undefined;
 		await pass();
 		expect(fake.mutations).toEqual(["arm 1 a"]);
 	});
@@ -588,9 +623,12 @@ describe("a pushed head GitHub queued before a pass turned the earlier head's re
 		await step.pass(fake.deps);
 		return fake.mutations;
 	};
-	test.each<Partial<Pull>>([{ committer: "octocat" }, { labels: ["quest:active"] }])(
-		"leaves the queue when refused: %j",
-		async (change) => expect(await queued("gate", change)).toEqual(["arm 1 a", "dequeue 1"]),
+	test.each<Partial<Pull>>([
+		{ reviewDecision: "CHANGES_REQUESTED" },
+		{ committer: "octocat" },
+		{ labels: ["quest:active"] },
+	])("leaves the queue when refused: %j", async (change) =>
+		expect(await queued("gate", change)).toEqual(["arm 1 a", "dequeue 1"]),
 	);
 	test("stays when eligible", async () => expect(await queued("gate", {})).toEqual(["arm 1 a"]));
 	test("stays when a person queued it", async () =>

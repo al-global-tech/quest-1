@@ -130,6 +130,7 @@ maintainer, as for a lockfile that must change together with something else.
 - It requests each head at most once, and never one anybody already queued or
   armed. A head that failed or was dequeued stays out until a maintainer lands
   it, even after a restart, a reopen, or a push back to it.
+- A base whose `quest.toml` sets `[repo] auto_merge = false` gets no request.
 - A refusal, such as a hold or a failed check, spends nothing. The watcher
   tries again once the PR changes, or within 15 minutes, as after a check's
   rerun.

@@ -6,6 +6,7 @@ import { classifyBot, DEPENDABOT } from "@kixel-ai/quest-cli/pr/bot";
 import { land } from "@kixel-ai/quest-cli/pr/hold";
 import type { LandingCheck } from "@kixel-ai/quest-cli/pr/landed";
 import { Refusal, type Repository } from "@kixel-ai/quest-core/forge";
+import { autoMergeOptOut, MANIFEST_FILE } from "@kixel-ai/quest-core/manifest";
 import { enabledHead, headBefore } from "@kixel-ai/quest-github/activity";
 import {
 	array,
@@ -19,7 +20,9 @@ import {
 	string,
 	WRITE,
 } from "@kixel-ai/quest-github/client";
+import { fileTexts } from "@kixel-ai/quest-github/files";
 import { LAND_CHECK } from "@kixel-ai/quest-github/land";
+import { resolvesThreads, unresolved } from "./land";
 import { interrupted, save, transient } from "./land-daemon";
 import { requeuedHeads } from "./land-recovery";
 
@@ -79,6 +82,19 @@ export interface DependabotOptions {
 /** GitHub has not listed yet what tells an earlier request's head, which the next pass may read. */
 class Unlisted extends Refusal {}
 
+/** A maintainer must land the head, so it is not judged again until the head or its base's rules change. */
+class Handoff extends Refusal {}
+
+/** What the base says of every PR into it, read once a pass. */
+interface Base {
+	/** All of it, to tell when an outcome that rests on it is stale. */
+	key: string;
+	/** Why it lands no PR nobody picked, or null. */
+	optOut: string | null;
+	/** Whether it requires review threads resolved. */
+	resolution: boolean;
+}
+
 /** The landing step one daemon runs on each full pass of either queue. */
 export class Dependabot {
 	private readonly requested: Record<number, string[]>;
@@ -111,7 +127,14 @@ export class Dependabot {
 			!needs.checks.some(({ name }) => name === LAND_CHECK)
 		)
 			return lines;
-		const rules = JSON.stringify(needs);
+		const optOut = autoMergeOptOut(
+			(await fileTexts(github, repository, base, [MANIFEST_FILE])).get(MANIFEST_FILE) ?? null,
+		);
+		const judged: Base = {
+			key: JSON.stringify([needs, optOut]),
+			optOut,
+			resolution: resolvesThreads(needs.rules),
+		};
 		for (const pull of pulls) {
 			if (pull.draft === true) continue;
 			const number = Number(pull.number);
@@ -128,7 +151,7 @@ export class Dependabot {
 				logged.reasons.add(line);
 			};
 			try {
-				await this.visit(github, deps, pull, { number, head, rules }, say);
+				await this.visit(github, deps, pull, { number, head, base: judged }, say);
 			} catch (error) {
 				if (interrupted(error)) throw error;
 				say(error instanceof Error ? error.message : String(error));
@@ -141,7 +164,7 @@ export class Dependabot {
 		github: GitHub,
 		deps: GitHubDependencies,
 		pull: ObjectValue,
-		{ number, head, rules }: { number: number; head: string; rules: string },
+		{ number, head, base }: { number: number; head: string; base: Base },
 		say: (reason: string) => void,
 	): Promise<void> {
 		const { repository, state, deny, check } = this.options;
@@ -151,22 +174,27 @@ export class Dependabot {
 		if (pull.auto_merge != null && !(await this.disarmed(github, number, id, head, say))) return;
 		if (this.requested[number]?.includes(head)) return;
 
-		const handoff = `${head} ${rules}`;
+		const handoff = `${head} ${base.key}`;
 		const refusal = `${handoff} ${String(pull.updated_at)}`;
 		const settled = this.settled.get(number);
 		if (settled && (settled.key === handoff || settled.key === refusal) && deps.now() < settled.until) return;
 		const pr = { ...repository, number };
-		const action = await classifyBot(github, pr, { head, deny });
-		if (action.action === "writer_handoff") {
-			if (!(await this.dequeued(github, id, head, say))) return;
-			this.settled.set(number, { key: handoff, until: Number.POSITIVE_INFINITY });
-			return say(`needs a maintainer: ${action.reason}`);
-		}
-		// Retargeted since the listing: the watcher of its new base visits it.
-		if (action.base !== this.options.base) return;
 		/** How far {@link claim} got: null until every gate passed, then whether it recorded the head. */
 		let claimed: boolean | null = null;
 		try {
+			if (base.optOut !== null) throw new Handoff(base.optOut);
+			const action = await classifyBot(github, pr, { head, deny });
+			if (action.action === "writer_handoff") throw new Handoff(action.reason);
+			// Retargeted since the listing: the watcher of its new base visits it.
+			if (action.base !== this.options.base) return;
+			const { pull: live } = await readPicks(github, id, head);
+			// The own queue ejects a pick for either of these, and `land()` checks neither.
+			if (live.reviewDecision === "CHANGES_REQUESTED") throw new Refusal("a reviewer requested changes");
+			if (base.resolution && (await unresolved(github, id)) > 0)
+				throw new Refusal("it has unresolved review threads, which its base requires resolved");
+			// An unread pick could have been this head's.
+			if (object(object(live.picks).pageInfo).hasPreviousPage === true)
+				throw new Handoff("it was queued or armed more times than one read lists");
 			const { outcome } = await land(
 				pr,
 				{
@@ -184,14 +212,16 @@ export class Dependabot {
 			);
 			say(outcome);
 		} catch (error) {
+			if (!(error instanceof Error) || interrupted(error) || transient(error)) throw error;
 			// GitHub's own refusal made no request, unlike a lost answer.
-			const refused = error instanceof Refusal || (error instanceof GitHubGraphQLError && !transient(error));
-			if (!refused) throw error;
-			if (claimed) this.forget(number, head);
-			// Refused by a gate: what an earlier head's request queued goes too.
+			const refused = error instanceof Refusal || error instanceof GitHubGraphQLError;
+			if (claimed && refused) this.forget(number, head);
+			// Never requested, so what an earlier head's request queued goes too.
 			if (claimed === null && !(await this.dequeued(github, id, head, say))) return;
-			if (!(error instanceof Unlisted)) this.settled.set(number, { key: refusal, until: deps.now() + REFUSAL_TTL });
-			say(error.message);
+			if (error instanceof Handoff) this.settled.set(number, { key: handoff, until: Number.POSITIVE_INFINITY });
+			else if (refused && !(error instanceof Unlisted))
+				this.settled.set(number, { key: refusal, until: deps.now() + REFUSAL_TTL });
+			say(error instanceof Handoff ? `needs a maintainer: ${error.message}` : error.message);
 		}
 	}
 
@@ -282,9 +312,6 @@ export class Dependabot {
 		say: (reason: string) => void,
 	): Promise<boolean> {
 		let live = await readPicks(github, id, head);
-		// An unread pick could have been this head's.
-		if (object(object(live.pull.picks).pageInfo).hasPreviousPage === true)
-			throw new Refusal("it was queued or armed more times than one read lists, so a maintainer lands it");
 		if (live.picks.length > 0) {
 			const { pull, picks } = live;
 			for (const at of new Set(picks.map(({ createdAt }) => string(createdAt)))) {
@@ -298,8 +325,6 @@ export class Dependabot {
 		}
 		if (live.moved || live.pull.baseRefName !== this.options.base)
 			throw new Refusal("the pull request changed while its landing was requested");
-		// The own queue ejects such a pick, and GitHub's would hold it.
-		if (live.pull.reviewDecision === "CHANGES_REQUESTED") throw new Refusal("a reviewer requested changes");
 		if (this.requested[number]?.includes(head) || live.entry !== null || live.request !== null) {
 			this.record(number, head);
 			throw new Refusal("its landing was already requested");
