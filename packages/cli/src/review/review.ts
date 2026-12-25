@@ -15,7 +15,10 @@
 // unguarded PR skip it until the change touches a new file.
 
 import { dirname } from "node:path";
-import { CLAUDE_ASK, drawExperiment, type FindingOutcome, type Routing, SIZES, type Size } from "@kixel-ai/quest-core";
+import { SIZES, type Size } from "@kixel-ai/quest-core/doc";
+import { CLAUDE_ASK, drawExperiment } from "@kixel-ai/quest-core/experiments";
+import type { Routing } from "@kixel-ai/quest-core/record";
+import type { FindingOutcome } from "@kixel-ai/quest-core/reviews";
 import { securityFinding } from "@kixel-ai/quest-github/review-trust";
 import { REVIEW } from "../quest/context";
 import { git } from "../sys/git";
@@ -53,6 +56,7 @@ import {
 	sparable,
 } from "./seats";
 import { floorPlanned, recordedSize, reviewSize, type Sized } from "./size";
+import { sessionStall } from "./stall";
 import {
 	type Checkpoints,
 	continued,
@@ -333,6 +337,7 @@ export async function runReviewEngine(
 		tallies: Tally[],
 		history: Past[],
 		pending: FindingOutcome[],
+		acceptedAt = prior?.acceptedAt,
 		{ decisions, askFirst, runSeat }: Pick<State, "decisions" | "askFirst" | "runSeat"> = {
 			decisions: decided,
 			askFirst: tripped,
@@ -348,6 +353,7 @@ export async function runReviewEngine(
 		...(decisions?.length && { decisions }),
 		...(askFirst?.length && { askFirst }),
 		...(runSeat && { runSeat }),
+		...(acceptedAt !== undefined && { acceptedAt }),
 		floor: {
 			level: levelAt(sized.size),
 			head: replay?.head ?? reviewedHead,
@@ -467,7 +473,7 @@ export async function runReviewEngine(
 			...(contributor && { body: contributor.body }),
 			outcomes: carried,
 			deferred: outstanding.map(({ round, index, copy }) => ({ finding: findingRef(round, index + 1), copy })),
-			state: state(sessions, tallies, kept, unsent),
+			state: state(sessions, tallies, kept, unsent, Date.now()),
 			posts: accepting.map((session) => session.session),
 		};
 	}
@@ -622,6 +628,8 @@ export async function runReviewEngine(
 	);
 	const decisions = flaggedUnion(decided, rounds);
 	const askFirst = trippedGates(tripped, rounds);
+	const answered = Math.max(prior?.acceptedAt ?? -Infinity, ...shared.writers.map(({ at }) => Date.parse(at)));
+	const stallReason = sessionStall(done, opens, answered);
 	const runSeat = fresh.length > 0 ? fresh[0]!.seat : prior?.runSeat;
 	return {
 		rounds,
@@ -635,13 +643,14 @@ export async function runReviewEngine(
 		sized,
 		...(runSeat && { runSeat }),
 		...(replay && { moved: replay }),
+		...(stallReason !== null && { stallReason }),
 		...(decisions.length > 0 && { decisions }),
 		...attestedGates(rounds),
 		...(pull && { pull }),
 		...(contributor && { body: contributor.body }),
 		outcomes: posting,
 		// Until a post carries them, the branch keeps the outcomes, for the next run to post.
-		state: state([...done.map(({ session }) => session), ...kept], after, history, outcomes, {
+		state: state([...done.map(({ session }) => session), ...kept], after, history, outcomes, prior?.acceptedAt, {
 			decisions,
 			askFirst,
 			runSeat,

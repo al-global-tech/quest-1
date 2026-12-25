@@ -4,12 +4,16 @@ import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 
+import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import { logDirectory } from "../pr/waits";
 import { save } from "../sys/state-io";
 import { ReviewerUnavailableError, ReviewLimitError } from "./errors";
 import { REVIEW_HARNESSES, type ReviewHarness } from "./harness";
 import { workspace } from "./process";
 import { prepare } from "./runner";
+
+const harness = s.enum(REVIEW_HARNESSES);
+const BROKEN = ["missing", "logged-out", "unsupported", "unavailable"] as const;
 
 /**
  * Why a harness cannot run: its CLI is `missing`, it is `logged-out` (or its login or gateway credential is refused),
@@ -82,7 +86,11 @@ const READINESS_ENV = [
 ];
 
 /** Each harness's readiness as `quest gate admit --probe` prints it. */
-export type ReviewerReadiness = Partial<Record<ReviewHarness, { state: Readiness["state"]; error?: string }>>;
+export const reviewerReadiness = s.record(
+	harness,
+	s.object({ state: s.enum(["ready", "limited", ...BROKEN]), error: s.optional(s.string()) }),
+);
+type ReviewerReadiness = Infer<typeof reviewerReadiness>;
 
 /**
  * Each harness's {@link check} for a probe, which it never fails or holds up: one check serves this environment for

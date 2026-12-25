@@ -1,7 +1,7 @@
 // `quest review range`: one reviewer's reading of a commit range, which no branch, PR, or record holds.
 
 import { dirname } from "node:path";
-import { ASK_FIRST_GATES } from "@kixel-ai/quest-core";
+import { ASK_FIRST_GATES } from "@kixel-ai/quest-core/reviews";
 import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import { git } from "../sys/git";
 import { ReviewInputError, ReviewRefusal } from "./errors";

@@ -2,7 +2,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { InputError } from "@kixel-ai/quest-core";
+import { InputError } from "@kixel-ai/quest-core/forge";
 import type { GitHubDependencies } from "@kixel-ai/quest-github/client";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { main } from "../src/main";
@@ -264,7 +264,7 @@ describe("quest pr decide and caused-by", () => {
 
 	test("settles one AFK (unsure) decision, listing them when none is named", async () => {
 		const body = "## Decisions\n\n- Agent: a\n- `AFK (unsure):` b\n- AFK (unsure): c\n";
-		const settle = ["decide", "--settle-afk", "--by", "maintainer"];
+		const settle = ["decide", "--settle-afk"];
 		const listed = await run(body, settle);
 		expect(listed).toMatchObject({ code: 3, body });
 		expect(listed.stderr).toContain("2: b\n3: c");
@@ -295,6 +295,7 @@ describe("quest pr decide and caused-by", () => {
 	test.each([
 		[["decide", "--by", "advisor", "--text", "x"]],
 		[["decide", "--by", "agent"]],
+		[["decide", "--text", "x"]],
 		[["decide", "--by", "agent", "--text", "a\nb"]],
 		[["decide", "--by", "afk", "--text", "x", "--comment"]],
 		[["decide", "--by", "agent", "--settle-afk", "--index", "1"]],

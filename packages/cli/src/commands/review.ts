@@ -1,7 +1,10 @@
 // `quest review`, and the models it and a quest's writers run.
 
 import { readFileSync } from "node:fs";
-import { ASK_FIRST_GATES, InputError, Refusal, type Routing, SIZES, type Size } from "@kixel-ai/quest-core";
+import { SIZES, type Size } from "@kixel-ai/quest-core/doc";
+import { InputError, Refusal } from "@kixel-ai/quest-core/forge";
+import type { Routing } from "@kixel-ai/quest-core/record";
+import { ASK_FIRST_GATES } from "@kixel-ai/quest-core/reviews";
 import { s } from "@kixel-ai/quest-protocol/schema";
 import { Argument, InvalidArgumentError, Option } from "commander";
 import { OWN_REVIEW, runsFromCheckout, runsFromHead } from "../ci/own-build";
@@ -97,6 +100,9 @@ const reviewOutput = s.object({
 	askFirst: s.nullable(s.array(s.enum(ASK_FIRST_GATES))),
 	/** The acceptance reason under `quest review accept`. */
 	accepted: s.nullable(s.string()),
+	/** Whether the review stopped converging, so the maintainer picks what comes next. */
+	stalled: s.boolean,
+	stallReason: s.nullable(s.string()),
 	/** Where the round was recorded, and any status GitHub lacks; null when `recordError` stopped it. */
 	record: s.nullable(recordOutcome),
 	/** Why recording failed, or null. */
@@ -120,10 +126,15 @@ export function registerModels(cli: Cli): void {
 				"prints the fields of --json. --route prints each entry's `quest records route` command instead, for the " +
 				"brief of the session that runs it, or adds it to the JSON as routeCommand. Name each entry you skip " +
 				"with --passed, which drops it and adds the flag to the commands below it.\n\n" +
+				"Exits 0 when done, and 2 for invalid arguments, an ended cohort included.\n\n" +
 				`${DOCS}/routing.md`,
 		)
 		.addArgument(new Argument("<size>", "The work's size, or the review level").choices(SIZES))
-		.addOption(new Option("--role <role>", "Model list to print: code or review").choices(MODEL_ROLES).default("code"))
+		.addOption(
+			new Option("--role <role>", "Model list to print: code, which also ranks advice quests, or review")
+				.choices(MODEL_ROLES)
+				.default("code"),
+		)
 		.addOption(new Option("--arm <arm>", "Print only this writer A/B arm's entry").choices(ARM_NAMES))
 		.option("--cohort <cohort>", "The writer A/B cohort of --arm")
 		.option("--route", "Print the command that records each entry's routing")
@@ -298,6 +309,8 @@ async function runReview(cli: Cli, options: RunOptions, signal: AbortSignal): Pr
 						decisions: reviewed.decisions ?? [],
 						askFirst: reviewed.askFirst ?? null,
 						accepted: reviewed.accepted ?? null,
+						stalled: reviewed.stallReason !== undefined,
+						stallReason: reviewed.stallReason ?? null,
 						record: record ?? null,
 						recordError,
 						next,
@@ -366,9 +379,10 @@ export function registerReview(cli: Cli): void {
 				"workflows, actions, or CODEOWNERS. High and medium findings hold the head; notes do not. " +
 				"Reviews of one branch or PR take turns, and a rerun reuses each round a stopped run finished on the same head.\n\n" +
 				"The last line names your next step, which --json gives as disposition:\n" +
-				"  next respond  Fix or refute the findings, then run again with --responses\n" +
-				"  next done     The head passed\n" +
-				"  next stop     Nothing counts yet, for the reason given (unrecorded)\n\n" +
+				"  next respond   Fix or refute the findings, then run again with --responses\n" +
+				"  next escalate  Rounds stopped converging: ask the maintainer before another (respond, with stalled)\n" +
+				"  next done      The head passed\n" +
+				"  next stop      Nothing counts yet, for the reason given (unrecorded)\n\n" +
 				"A repository whose AGENTS.md names other reviewers passes --harness, --model, and --effort. A " +
 				"--harness run alone cannot pass a head that needs two reviewers.\n\n" +
 				`Exits ${RECORDED}, 2 for invalid arguments, and 3 when refused: by a checkout or PR that cannot be reviewed as it ` +

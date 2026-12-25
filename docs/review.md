@@ -184,9 +184,17 @@ informs the author's choice but holds nothing. A score of 9 or 10 with a medium 
 A clean review passes at any valid score. Later rounds take `--responses`,
 the author's fixes and refutations, required after a round with open findings.
 
-Rounds are not capped: each one with open findings prints `next respond`, and
-the writer fixes or refutes them, or asks the maintainer to accept them, change
-the approach, or drop the PR.
+Each round with open findings prints `next respond`, and the writer fixes or
+refutes them. Once the review stalls it prints `next escalate` with the reason
+instead: the writer stops and asks the maintainer to change the approach, accept
+the findings, or drop the PR. A review stalls when a seat has had findings open for
+3 rounds in a row in its session, or when a finding is carried forward 2 rounds in a
+row. Only rounds finished since the newest PR comment, review, or inline comment by an account with
+write access, or the last acceptance, count, so a maintainer's answer restarts the
+count, as does `--new`. A token without write access reads no comments, so on your own
+fork PR only `--new` restarts it. Nothing locks: the round still exits 0 with the usual failing status, and
+another round or an acceptance runs without a flag to unlock it. [`quest next`](pull-requests.md#plan-the-next-actions)
+asks for the same PR as `review_stall`.
 
 With an ingest token, Quest keeps the highest level any host posted for the PR, so
 a fresh clone never reviews it lower. Only runs with verified push access for
@@ -325,8 +333,8 @@ come a `record` line and a `next` line. `--json` prints one object, whose
 fields `quest schema review` prints: `disposition`, `done`, `respond`, or `unrecorded` when GitHub does not attest the
 round, `recordError`, why recording failed or null, `rounds`, one per reviewer, `tallies`, every reviewer's findings across the
 branch's rounds, `level`, `skipped`, `unneeded`, the second reviewer the round skipped or null,
-`decisions`, the branch's flagged decisions, `accepted`, the acceptance reason under `quest review accept` or null, `record`, where the round went or null, and
-`next`.
+`decisions`, the branch's flagged decisions, `accepted`, the acceptance reason under `quest review accept` or null, `stalled` and
+`stallReason`, whether and why the review stopped converging, so a `respond` waits for the maintainer, `record`, where the round went or null, and `next`.
 
 Only GitHub validation is required for attestation. The records uploader
 checks the host's ingest token and `GET /ingest/repositories` before posting.

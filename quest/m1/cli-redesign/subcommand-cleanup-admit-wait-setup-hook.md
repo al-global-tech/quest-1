@@ -31,4 +31,3 @@ Implementation:
 
 ## Related
 
-- [Unify session identity across harnesses and simplify routing](/quest/m1/cli-redesign/session-identity-and-routing.md) - shared session resolver for `resumeHolds`

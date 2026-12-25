@@ -3,17 +3,11 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
-import {
-	FINDERS,
-	type Finder,
-	InputError,
-	type PullRequest,
-	QUERY_FORMATS,
-	type QueryFormat,
-	SIZES,
-	type Size,
-} from "@kixel-ai/quest-core";
+import { FINDERS, type Finder } from "@kixel-ai/quest-core/breakage";
+import { SIZES, type Size } from "@kixel-ai/quest-core/doc";
+import { InputError, type PullRequest } from "@kixel-ai/quest-core/forge";
 import { GitHub } from "@kixel-ai/quest-github/client";
+import { QUERY_FORMATS, type QueryFormat } from "@kixel-ai/quest-protocol/query";
 import { Argument, Option } from "commander";
 import { currentRepository } from "../pr/claims";
 import { readWaits } from "../pr/waits";
@@ -100,6 +94,8 @@ export function registerQuery(cli: Cli): void {
 				`${QUERY_TOKEN}, or with both from $XDG_CONFIG_HOME/quest/query.json when ${QUERY_TOKEN} is unset. ` +
 				"Start from the curated v_* views, which --schema lists before the raw tables. Queries stop at 10 " +
 				"seconds or 100,000 rows.\n\n" +
+				"Exits 0 when done, 2 for invalid arguments, and 1 for other failures, such as a missing token or a " +
+				"statement the server refuses.\n\n" +
 				`${DOCS}/telemetry.md#querying-telemetry`,
 		)
 		.argument("[sql]", "The SQL statement, or - to read it from stdin")

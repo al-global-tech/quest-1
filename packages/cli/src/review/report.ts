@@ -8,11 +8,22 @@ import { type Decision, type Finding, flat, located, type ReviewResult, type Rou
 
 /**
  * The author's next step after a run's `rounds`, printed last so each step of the procedure arrives when it
- * applies: answering a round's findings, or nothing left to do but ask about the `decisions` its reviewers flagged. On a
- * `contributor`'s PR the answers stay out of the body, whose every edit voids its security pass.
+ * applies: answering a round's findings, asking the maintainer once they stalled for `stallReason`, or nothing left to do
+ * but ask about the `decisions` its reviewers flagged. On a `contributor`'s PR the answers stay out of the body, whose
+ * every edit voids its security pass.
  */
-function nextStep(rounds: Round[], decisions = 0, contributor = false): string {
-	if (rounds.some((round) => round.findings.length > 0))
+function nextStep(
+	rounds: Round[],
+	{
+		decisions = 0,
+		contributor = false,
+		stallReason,
+	}: { decisions?: number; contributor?: boolean; stallReason?: string } = {},
+): string {
+	const open = rounds.some((round) => round.findings.length > 0);
+	if (open && stallReason !== undefined)
+		return `next escalate: ${stallReason}; stop iterating and ask the maintainer whether to change approach, accept findings, or drop the PR`;
+	if (open)
 		return "next respond: evaluate each finding skeptically; fix real bugs with the smallest change (or deletion), or refute with evidence or scope/complexity pushback, commit, rerun the checks the fixes affect, push, then run the next round with --responses, one response per finding by its number";
 	const done = rounds.some((round) => round.notes.length > 0)
 		? "next done: no finding holds this head; its notes are yours to take or leave, and need no answer"
@@ -22,7 +33,7 @@ function nextStep(rounds: Round[], decisions = 0, contributor = false): string {
 		: `${done}; the maintainer settles the ${decisions} flagged decision(s), so ask, record each answer ${contributor ? "in a PR comment, never its body" : "as `Maintainer:` in the PR's `## Decisions`"}, and change nothing for them before that`;
 }
 
-/** How a run left its head: passed, findings to answer, or nothing GitHub counts. */
+/** How a run left its head: passed, findings to answer, which the maintainer does first once `stalled`, or nothing GitHub counts. */
 export const disposition = s.enum(["done", "respond", "unrecorded"]);
 
 /**
@@ -30,7 +41,7 @@ export const disposition = s.enum(["done", "respond", "unrecorded"]);
  * `unrecorded`, whatever it found. `record` is where it went, absent when `recordError` stopped it.
  */
 export function conclusion(
-	{ rounds, decisions, body, accepted }: ReviewResult,
+	{ rounds, decisions, body, accepted, stallReason }: ReviewResult,
 	record: Recorded | undefined,
 	recordError: string | null,
 ): { disposition: Infer<typeof disposition>; next: string } {
@@ -41,7 +52,7 @@ export function conclusion(
 			return { disposition: "done", next: "next done: the maintainer accepted the findings left open on this head" };
 		return {
 			disposition: open > 0 ? "respond" : "done",
-			next: nextStep(rounds, decisions?.length, body !== undefined),
+			next: nextStep(rounds, { decisions: decisions?.length, contributor: body !== undefined, stallReason }),
 		};
 	}
 	if (accepted !== undefined)
