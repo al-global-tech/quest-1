@@ -28,6 +28,11 @@ export function ingestTarget(env: NodeJS.ProcessEnv): Target | null {
 	return named === "" ? readTarget(ingestPath(env)) : null;
 }
 
+/** Where this host's GitHub broker server and token live. */
+export function brokerPath(env: NodeJS.ProcessEnv): string {
+	return join(configDirectory(env), "github-broker.json");
+}
+
 /** Require a configured destination before starting work that must be recorded. */
 export function requireIngest(env: NodeJS.ProcessEnv): Target {
 	const target = ingestTarget(env);

@@ -159,11 +159,13 @@ async function drain(deps: PostingDependencies, target: Target, only?: { group: 
 							continue;
 						}
 						const upload = parseReviews(body);
-						const left = await deliver(upload, target, served, deps);
-						if (!upload.runs.length && left.outcomes.length === upload.outcomes.length) continue;
+						const dropped = await deliver(upload, target, served, deps);
 						if (path === only?.path && upload.runs.length) delivery = "uploaded";
-						if (left.outcomes.length) writeObject(path, left);
-						else rmSync(path);
+						if (dropped.length) {
+							const names = [...new Set(dropped.map(({ repository }) => repository))].join(", ");
+							warnings.push(`review outcomes skipped: ${target.url} takes none on ${names} from this host`);
+						}
+						rmSync(path);
 					} catch (error) {
 						if (!(error instanceof PostFailure) || !error.permanent) throw error;
 						if (path === only?.path) delivery = "skipped";
@@ -202,17 +204,21 @@ async function drain(deps: PostingDependencies, target: Target, only?: { group: 
 	}
 }
 
-// A fork losing coverage cannot block posting an upstream round that settled one of its findings.
+/**
+ * Post `upload`, returning the outcomes dropped from it: those on repositories the server does not serve this host, or
+ * refuses it, which would be refused on every retry. A fork losing coverage cannot block posting an upstream round that
+ * settled one of its findings.
+ */
 async function deliver(
 	upload: ReviewUpload,
 	target: Target,
 	served: Set<string>,
 	deps: PostingDependencies,
-): Promise<ReviewUpload> {
+): Promise<FindingOutcome[]> {
 	for (const run of upload.runs)
 		if (!served.has(run.repository.toLowerCase()))
 			throw new PostFailure(`${target.url} does not serve ${run.repository}`, true);
-	const left = upload.outcomes.filter((each) => !served.has(each.repository.toLowerCase()));
+	const dropped = upload.outcomes.filter((each) => !served.has(each.repository.toLowerCase()));
 	let outcomes = upload.outcomes.filter((each) => served.has(each.repository.toLowerCase()));
 	while (upload.runs.length || outcomes.length) {
 		try {
@@ -223,11 +229,11 @@ async function deliver(
 			const refused = new Set(error.refused.map(outcomeKey));
 			const kept = outcomes.filter((each) => !refused.has(outcomeKey(each)));
 			if (kept.length === outcomes.length) throw error;
-			left.push(...outcomes.filter((each) => refused.has(outcomeKey(each))));
+			dropped.push(...outcomes.filter((each) => refused.has(outcomeKey(each))));
 			outcomes = kept;
 		}
 	}
-	return { repositoryId: upload.repositoryId, runs: [], outcomes: left };
+	return dropped;
 }
 
 class PostFailure extends Error {
