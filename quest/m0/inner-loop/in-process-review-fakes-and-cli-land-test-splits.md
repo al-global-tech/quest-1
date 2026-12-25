@@ -31,6 +31,3 @@ Implementation:
   - Replace `questOnPath()`'s full `packages/cli/src/bin.ts` startup wrapper with a minimal Bun entrypoint that imports only the `resolve` command handler (`packages/cli/src/quest/resolve.ts` / `commands/quest`), cutting per-merge-driver cold startup from ~159 ms to ~30 ms while keeping one dedicated test exercising the full CLI `bin.ts` invocation.
 - **Verification**:
   - Measure per-package wall time and slowest test file before/after for `packages/cli` and `packages/land`, confirm zero regressions in `review-process.test.ts` and `just check && just test`.
-
-## Related
-
