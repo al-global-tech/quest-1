@@ -14,7 +14,7 @@ import { CommanderError } from "commander";
 import { CredentialError } from "../pr/github";
 import { WaitTimeout } from "../pr/wait";
 import { ReviewerUnavailableError, ReviewInputError, ReviewOutageError } from "../review/errors";
-import { GitError } from "../sys/git";
+import { GitError, unreachable } from "../sys/git";
 
 /** A failure the user caused rather than the command, reported as a usage error. */
 export class UsageError extends Error {}
@@ -73,6 +73,8 @@ function upstreamFailure(error: unknown): Omit<Failure, "message"> | null {
 			return refused(403, error.source);
 		return refused(error.types.includes("NOT_FOUND") ? 404 : 400, error.source);
 	}
+	if (error instanceof GitError && unreachable(error))
+		return { code: "git_unreachable", category: "outage", retryable: true, recovery: "Run the command again." };
 	if (error instanceof GitError) return { ...REPORTED, code: "git_failed", category: "failure" };
 	return null;
 }

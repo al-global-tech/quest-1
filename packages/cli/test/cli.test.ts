@@ -3,6 +3,7 @@
 import { afterEach, expect, mock, setSystemTime, spyOn, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { parse } from "@kixel-ai/quest-core/doc";
 import { InputError, Refusal } from "@kixel-ai/quest-core/forge";
 import { GitHubGraphQLError, GitHubHttpError, GitHubOutage, GitHubRateLimitError } from "@kixel-ai/quest-github/client";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
@@ -10,10 +11,12 @@ import { createCli, UsageError } from "../src/commands/cli";
 import { describeFailure, errorOutput } from "../src/commands/failure";
 import * as claims from "../src/pr/claims";
 import { CredentialError } from "../src/pr/github";
+import * as gathering from "../src/pr/next/gather";
 import { WaitTimeout } from "../src/pr/wait";
 import { ReviewOutageError } from "../src/review/errors";
 import * as models from "../src/review/models";
 import { REVIEWS, WRITERS } from "../src/review/models";
+import { GitError } from "../src/sys/git";
 import * as prState from "../src/telemetry/pr-state";
 import { cli as run2 } from "./claim-fakes";
 import { described, ONE, run, Tree, tempDir } from "./fixture";
@@ -444,6 +447,12 @@ test("each kind of error leaves its exit code and names what a caller does about
 		[new GitHubHttpError(422, "x", source), 1, { code: "github_refused", category: "failure" }],
 		[new GitHubGraphQLError(["FORBIDDEN"], ["x"], source), 1, { category: "auth", credentialSource: source }],
 		[new GitHubGraphQLError(["INTERNAL"], ["x"]), 1, { code: "github_unavailable", retryable: true }],
+		[
+			new GitError("ls-remote", 128, "", "fatal: Could not resolve host: github.com"),
+			1,
+			{ code: "git_unreachable", category: "outage", retryable: true },
+		],
+		[new GitError("rev-parse", 128, "", "fatal: bad revision"), 1, { code: "git_failed", retryable: false }],
 		// Context around an outage keeps it retryable, and never turns a wrapped refusal into another exit code.
 		[new Error("PR #1", { cause: new GitHubOutage("x") }), 1, { category: "outage", message: "PR #1" }],
 		[new Error("x", { cause: new Refusal("y") }), 1, { category: "failure", code: "failed", retryable: false }],
@@ -474,6 +483,25 @@ test("settle reports what the done callback throws, sync or async, with its exit
 			expect(await cli.outcome.pending).toBe(2);
 			expect(text).toEqual(stderr);
 		}
+	}
+});
+
+test("an invalid quest tree keeps a named PR's quest, and drops every quest from the full plan", async () => {
+	stubEnv("GH_TOKEN", "token");
+	spyOn(globalThis, "fetch").mockImplementation((async () => new Response("{}", { status: 404 })) as never);
+	const docs = [parse(ONE, "# [S] One\n\n## Requires\n")];
+	spyOn(claims, "target").mockResolvedValue({
+		base: "b",
+		branches: new Map(),
+		tree: { docs, exists: () => true },
+	} as never);
+	const gather = spyOn(gathering, "gather").mockRejectedValue(new Refusal("stop"));
+	for (const [args, read] of [
+		[["https://github.com/o/r/pull/7"], docs],
+		[[], []],
+	] as const) {
+		expect((await run2("next", ...args)).code).toBe(3);
+		expect(gather.mock.lastCall![2].docs).toEqual(read as never);
 	}
 });
 

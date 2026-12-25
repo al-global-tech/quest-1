@@ -408,7 +408,7 @@ export function registerNext(cli: Cli): void {
 					const release = staleRelease(process.env, fetch);
 					const probing = options.hosts && probeFleet(options.hosts, process.env);
 					const [at, only] = await Promise.all([target(root(), options.remote, deps), pulls(values)]);
-					// An invalid tree starts nothing, but the PR that repairs it still has to land.
+					// An invalid tree starts nothing, but the PR that repairs it still has to land, and a named PR keeps its quest.
 					let invalid: InvalidTree | null = null;
 					try {
 						validate(at.tree);
@@ -419,7 +419,7 @@ export function registerNext(cli: Cli): void {
 					const facts = await gather(
 						root(),
 						at.up,
-						{ base: at.base, branches: at.branches, docs: invalid === null ? at.tree.docs : [] },
+						{ base: at.base, branches: at.branches, docs: invalid === null || values.length > 0 ? at.tree.docs : [] },
 						{
 							afk: options.afk ?? false,
 							today: today(),
