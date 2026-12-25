@@ -35,4 +35,3 @@ Implementation:
 ## Related
 
 - [Fix deterministic timing races in gate.test.ts and test.test.ts](/quest/m0/inner-loop/fix-gate-and-test-timing-flakes.md) - owns the timing-race fixes in `gate.test.ts` and `test.test.ts` ([#2518](https://github.com/kixel-ai/quest/issues/2518), [#2519](https://github.com/kixel-ai/quest/issues/2519), [#2526](https://github.com/kixel-ai/quest/issues/2526))
-- [Schedule quest test gate admission in-process with dynamic worker budgets and shell-env reuse](/quest/m0/inner-loop/test-gate-scheduling-and-worker-budget.md) - complementary cross-package scheduling and worker budget
