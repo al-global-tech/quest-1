@@ -14,7 +14,6 @@ import {
 
 const HEAD = "a".repeat(40);
 const OLD = "b".repeat(40);
-const AT = "2026-12-20T00:00:00Z";
 const check = (name: string, required = true) => ({ name, required, result: "failure", url: null });
 const signal = { kind: "decision" as const, url: "https://github.com/o/r/pull/1#c", author: "w", text: "no" };
 const LISTED = "## Review\n\n- pick: a\n";
