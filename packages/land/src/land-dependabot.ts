@@ -17,9 +17,10 @@ import {
 	repositoryPath,
 	requirements,
 	string,
+	WRITE,
 } from "@kixel-ai/quest-github/client";
 import { LAND_CHECK } from "@kixel-ai/quest-github/land";
-import { interrupted, save } from "./land-daemon";
+import { interrupted, save, transient } from "./land-daemon";
 import { requeuedHeads } from "./land-recovery";
 
 /** The heads already requested, by PR number, whoever requested them; both queues share it. */
@@ -32,18 +33,37 @@ export const DEPENDABOT_STATE = "dependabot.json";
 export const REFUSAL_TTL = 15 * 60_000;
 
 /** The PR's live state, and when each request to land it was made, by anyone, oldest first. */
-const PICKS = `query DependabotPicks($id: ID!) { node(id: $id) { ... on PullRequest {
-	state baseRefName headRefOid headRefName headRepository { nameWithOwner }
+const PICKS = `query DependabotPicks($id: ID!) { viewer { login } node(id: $id) { ... on PullRequest {
+	state baseRefName headRefOid headRefName headRepository { nameWithOwner } reviewDecision
 	mergeQueueEntry { id } autoMergeRequest { enabledAt commitBody }
 	picks: timelineItems(last: 100, itemTypes: [ADDED_TO_MERGE_QUEUE_EVENT, AUTO_MERGE_ENABLED_EVENT, AUTO_SQUASH_ENABLED_EVENT, AUTO_REBASE_ENABLED_EVENT]) {
+		pageInfo { hasPreviousPage }
 		nodes {
-			... on AddedToMergeQueueEvent { createdAt }
-			... on AutoMergeEnabledEvent { createdAt }
-			... on AutoSquashEnabledEvent { createdAt }
-			... on AutoRebaseEnabledEvent { createdAt }
+			__typename
+			... on AddedToMergeQueueEvent { createdAt actor { login } }
+			... on AutoMergeEnabledEvent { createdAt actor { login } }
+			... on AutoSquashEnabledEvent { createdAt actor { login } }
+			... on AutoRebaseEnabledEvent { createdAt actor { login } }
 		}
 	}
 } } }`;
+
+/** The PR `id` as {@link PICKS} reads it, and whether it is no longer open at `head`. */
+async function readPicks(github: GitHub, id: string, head: string) {
+	const data = await github.graphql(PICKS, { id });
+	const pull = object(data.node);
+	return {
+		pull,
+		app: login(data.viewer),
+		picks: array(object(pull.picks).nodes),
+		request: pull.autoMergeRequest == null ? null : string(object(pull.autoMergeRequest).enabledAt),
+		entry: pull.mergeQueueEntry == null ? null : string(object(pull.mergeQueueEntry).id),
+		moved: pull.state !== "OPEN" || pull.headRefOid !== head,
+	};
+}
+
+/** An account's login, without the `[bot]` GraphQL gives a bot only as a user. */
+const login = (value: unknown) => (value == null ? "" : string(object(value).login).replace(/\[bot\]$/, ""));
 
 export interface DependabotOptions {
 	repository: Repository;
@@ -55,6 +75,9 @@ export interface DependabotOptions {
 	/** The quest check each head must pass. */
 	check: LandingCheck;
 }
+
+/** GitHub has not listed yet what tells an earlier request's head, which the next pass may read. */
+class Unlisted extends Refusal {}
 
 /** The landing step one daemon runs on each full pass of either queue. */
 export class Dependabot {
@@ -135,12 +158,14 @@ export class Dependabot {
 		const pr = { ...repository, number };
 		const action = await classifyBot(github, pr, { head, deny });
 		if (action.action === "writer_handoff") {
+			if (!(await this.dequeued(github, id, head, say))) return;
 			this.settled.set(number, { key: handoff, until: Number.POSITIVE_INFINITY });
 			return say(`needs a maintainer: ${action.reason}`);
 		}
 		// Retargeted since the listing: the watcher of its new base visits it.
 		if (action.base !== this.options.base) return;
-		let waiting = false;
+		/** How far {@link claim} got: null until every gate passed, then whether it recorded the head. */
+		let claimed: boolean | null = null;
 		try {
 			const { outcome } = await land(
 				pr,
@@ -150,16 +175,22 @@ export class Dependabot {
 					base: action.base,
 					check,
 					requesting: async () => {
-						waiting = !(await this.claim(github, number, id, head, say));
-						if (waiting) throw new Refusal("cannot tell yet which head an earlier request was for");
+						claimed = false;
+						claimed = await this.claim(github, number, id, head, say);
+						if (!claimed) throw new Unlisted("cannot tell yet which head an earlier request was for");
 					},
 				},
 				deps,
 			);
 			say(outcome);
 		} catch (error) {
-			if (!(error instanceof Refusal)) throw error;
-			if (!waiting) this.settled.set(number, { key: refusal, until: deps.now() + REFUSAL_TTL });
+			// GitHub's own refusal made no request, unlike a lost answer.
+			const refused = error instanceof Refusal || (error instanceof GitHubGraphQLError && !transient(error));
+			if (!refused) throw error;
+			if (claimed) this.forget(number, head);
+			// Refused by a gate: what an earlier head's request queued goes too.
+			if (claimed === null && !(await this.dequeued(github, id, head, say))) return;
+			if (!(error instanceof Unlisted)) this.settled.set(number, { key: refusal, until: deps.now() + REFUSAL_TTL });
 			say(error.message);
 		}
 	}
@@ -175,11 +206,7 @@ export class Dependabot {
 		head: string,
 		say: (reason: string) => void,
 	): Promise<boolean> {
-		const read = async () => {
-			const pull = object((await github.graphql(PICKS, { id })).node);
-			const request = pull.autoMergeRequest == null ? null : string(object(pull.autoMergeRequest).enabledAt);
-			return { pull, request, moved: pull.state !== "OPEN" || pull.headRefOid !== head };
-		};
+		const read = () => readPicks(github, id, head);
 		const { pull, request, moved } = await read();
 		if (moved) return false;
 		if (request === null) return true;
@@ -210,6 +237,39 @@ export class Dependabot {
 	}
 
 	/**
+	 * Take a head the watcher will not land out of GitHub's merge queue when GitHub put it there for the watcher's own
+	 * request on an earlier head, which it can do before a pass turns that request off. GitHub credits that entry to
+	 * whoever armed the PR, so a person's entry, which may be a pick of this head, stays. False while GitHub cannot yet
+	 * tell which head the request was made on.
+	 */
+	private async dequeued(github: GitHub, id: string, head: string, say: (reason: string) => void): Promise<boolean> {
+		const { pull, app, picks, entry, moved } = await readPicks(github, id, head);
+		if (moved || entry === null) return true;
+		const added = picks.filter(({ __typename }) => __typename === "AddedToMergeQueueEvent").at(-1);
+		const arm = picks.filter(({ __typename }) => __typename !== "AddedToMergeQueueEvent").at(-1);
+		if (!added || !arm || login(added.actor) !== app || login(arm.actor) !== app) return true;
+		if (string(added.createdAt) < string(arm.createdAt)) return true;
+		const at = string(arm.createdAt);
+		const armed = await headBefore(github, pull, Date.parse(at), `the head auto-merge was enabled on at ${at}`, say);
+		if (armed === null) {
+			say("waiting for GitHub to tell which head put it in the merge queue");
+			return false;
+		}
+		if (armed === head) return true;
+		const now = await readPicks(github, id, head);
+		if (now.moved || now.entry !== entry) return true;
+		try {
+			await github.graphql(WRITE.dequeuePullRequest, { id });
+		} catch (error) {
+			// It left the queue first.
+			if (!(error instanceof GitHubGraphQLError) || (await readPicks(github, id, head)).entry !== null) throw error;
+			return true;
+		}
+		say(`took it out of the merge queue, where the auto-merge enabled on ${armed} had put it`);
+		return true;
+	}
+
+	/**
 	 * Record `head` as requested just before its request, so a crash can lose the request but never repeat it. It first
 	 * records each head the PR's timeline shows anyone picked, and refuses if `head` is one, even if that pick has
 	 * ended. False, recording no `head`, while GitHub cannot tell which head a pick was for.
@@ -221,25 +281,26 @@ export class Dependabot {
 		head: string,
 		say: (reason: string) => void,
 	): Promise<boolean> {
-		const read = async () => {
-			const pull = object((await github.graphql(PICKS, { id })).node);
-			return { pull, picks: array(object(pull.picks).nodes).map(({ createdAt }) => string(createdAt)) };
-		};
-		let { pull, picks } = await read();
-		if (picks.length > 0) {
-			for (const at of new Set(picks)) {
+		let live = await readPicks(github, id, head);
+		// An unread pick could have been this head's.
+		if (object(object(live.pull.picks).pageInfo).hasPreviousPage === true)
+			throw new Refusal("it was queued or armed more times than one read lists, so a maintainer lands it");
+		if (live.picks.length > 0) {
+			const { pull, picks } = live;
+			for (const at of new Set(picks.map(({ createdAt }) => string(createdAt)))) {
 				const picked = await headBefore(github, pull, Date.parse(at), `the head picked at ${at}`, say);
 				if (picked === null) return false;
 				this.record(number, picked);
 			}
 			// Reading the activity took time in which someone may have picked it, or taken that pick back.
-			const seen = picks.length;
-			({ pull, picks } = await read());
-			if (picks.length !== seen) return false;
+			live = await readPicks(github, id, head);
+			if (live.picks.length !== picks.length) return false;
 		}
-		if (pull.state !== "OPEN" || pull.headRefOid !== head || pull.baseRefName !== this.options.base)
+		if (live.moved || live.pull.baseRefName !== this.options.base)
 			throw new Refusal("the pull request changed while its landing was requested");
-		if (this.requested[number]?.includes(head) || pull.mergeQueueEntry != null || pull.autoMergeRequest != null) {
+		// The own queue ejects such a pick, and GitHub's would hold it.
+		if (live.pull.reviewDecision === "CHANGES_REQUESTED") throw new Refusal("a reviewer requested changes");
+		if (this.requested[number]?.includes(head) || live.entry !== null || live.request !== null) {
 			this.record(number, head);
 			throw new Refusal("its landing was already requested");
 		}
@@ -251,6 +312,12 @@ export class Dependabot {
 		const heads = this.requested[number] ?? [];
 		if (heads.includes(head)) return;
 		this.requested[number] = [...heads, head];
+		this.save();
+	}
+
+	/** Take back {@link record}'s `head`, whose request GitHub refused. */
+	private forget(number: number, head: string): void {
+		this.requested[number] = this.requested[number]!.filter((other) => other !== head);
 		this.save();
 	}
 

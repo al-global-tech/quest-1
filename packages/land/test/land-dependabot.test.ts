@@ -28,7 +28,8 @@ interface Pull {
 	armed?: { at: number; body: string };
 	queued?: number;
 	/** When each request to land it was made. */
-	picks: number[];
+	picks: { at: number; by: string; queued?: true }[];
+	reviewDecision?: string;
 	pushes: { sha: string; at: number }[];
 	/** The conclusion of each head's one check; it is still running when absent. */
 	checks: Record<string, "SUCCESS" | "FAILURE">;
@@ -45,6 +46,8 @@ class Fake {
 	before: (request: string) => void = () => {};
 	/** Rules beyond the queue's own. */
 	extra: object[] = [];
+	/** GitHub's refusal of a landing request, if it refuses. */
+	refuse?: string;
 
 	constructor(readonly mode: "github" | "own") {}
 
@@ -80,12 +83,20 @@ class Fake {
 	/** A person's request on the current head. */
 	pick(pull: Pull): void {
 		this.now += MINUTE;
-		this.arm(pull, this.mode === "own" ? pin(pull.head) : "");
+		this.arm(pull, this.mode === "own" ? pin(pull.head) : "", "maintainer");
 	}
 
-	private arm(pull: Pull, body: string): void {
+	/** An entry in GitHub's queue, which it makes of an armed PR in the name of whoever armed it. */
+	enqueue(pull: Pull, by: string): void {
+		this.now += MINUTE;
+		pull.queued = this.now;
+		pull.armed = undefined;
+		pull.picks.push({ at: this.now, by, queued: true });
+	}
+
+	private arm(pull: Pull, body: string, by: string): void {
 		pull.armed = { at: this.now, body };
-		pull.picks.push(this.now);
+		pull.picks.push({ at: this.now, by });
 		pull.updated = this.now;
 	}
 
@@ -208,7 +219,7 @@ class Fake {
 			headRefOid: pull.head,
 			headRepository: { nameWithOwner: "upstream/project" },
 			mergeStateStatus: pull.checks[pull.head] === "SUCCESS" ? "CLEAN" : "BLOCKED",
-			reviewDecision: null,
+			reviewDecision: pull.reviewDecision ?? null,
 			isMergeQueueEnabled: this.mode === "github",
 			isInMergeQueue: pull.queued !== undefined,
 			mergeQueueEntry: entry(),
@@ -218,7 +229,14 @@ class Fake {
 			labels: { nodes: pull.labels.map((label) => ({ name: label })) },
 			timelineItems: { nodes: [] },
 			claim: { nodes: [] },
-			picks: { nodes: pull.picks.map((at) => ({ createdAt: new Date(at).toISOString() })) },
+			picks: {
+				pageInfo: { hasPreviousPage: false },
+				nodes: pull.picks.map(({ at, by, queued }) => ({
+					__typename: queued ? "AddedToMergeQueueEvent" : "AutoMergeEnabledEvent",
+					createdAt: new Date(at).toISOString(),
+					actor: { login: by },
+				})),
+			},
 		});
 		const changed = () => ({
 			data: { [name]: { mergeQueueEntry: entry(), pullRequest: live(), clientMutationId: null } },
@@ -230,7 +248,7 @@ class Fake {
 				};
 			case "DependabotPicks":
 			case "LandingState":
-				return { data: { node: live() } };
+				return { data: { viewer: { login: "gate[bot]" }, node: live() } };
 			case "ReviewStatuses":
 				return { data: { repository: { pullRequest: { commits: empty } } } };
 			case "disablePullRequestAutoMerge":
@@ -238,14 +256,19 @@ class Fake {
 				pull.armed = undefined;
 				this.mutations.push(`disarm ${pull.number}`);
 				return changed();
+			case "dequeuePullRequest":
+				pull.queued = undefined;
+				this.mutations.push(`dequeue ${pull.number}`);
+				return changed();
 			case "enablePullRequestAutoMerge":
 			case "enqueuePullRequest":
 				expect(variables.sha).toBe(pull.head);
+				if (this.refuse) return { errors: [{ type: "UNPROCESSABLE", message: this.refuse }] };
 				this.mutations.push(`${name === "enqueuePullRequest" ? "enqueue" : "arm"} ${pull.number} ${pull.head[0]}`);
 				if (name === "enqueuePullRequest") {
 					pull.queued = this.now;
-					pull.picks.push(this.now);
-				} else this.arm(pull, typeof variables.body === "string" ? variables.body : "");
+					pull.picks.push({ at: this.now, by: "gate", queued: true });
+				} else this.arm(pull, typeof variables.body === "string" ? variables.body : "", "gate");
 				return changed();
 		}
 		const [, number] = /\bp(\d+): pullRequest\(/.exec(query) ?? [];
@@ -373,6 +396,25 @@ describe.each(["github", "own"] as const)("on the %s queue", (mode) => {
 		fake.findings = [{ path: "quest/a.md", line: null, message: "broken" }];
 		expect(await pass()).toEqual([expect.stringContaining("fails quest check")]);
 		expect(fake.mutations).toEqual([]);
+	});
+
+	test("a request GitHub refuses spends nothing", async () => {
+		fake.open();
+		fake.refuse = "Auto merge is not allowed for this repository";
+		expect(await pass()).toEqual([expect.stringContaining("not allowed")]);
+		expect(recorded()).toEqual({ 1: [] });
+		fake.refuse = undefined;
+		fake.now += REFUSAL_TTL;
+		await pass();
+		expect(fake.mutations).toEqual(["arm 1 a"]);
+	});
+
+	test("requested changes refuse a PR without spending its head", async () => {
+		const pull = fake.open({ reviewDecision: "CHANGES_REQUESTED" });
+		expect(await pass()).toEqual([expect.stringContaining("a reviewer requested changes")]);
+		Object.assign(pull, { reviewDecision: undefined, updated: fake.now });
+		await pass();
+		expect(fake.mutations).toEqual(["arm 1 a"]);
 	});
 
 	test("a head dequeued since is not requested again, even after a restart, a reopen, or a push back to it", async () => {
@@ -530,6 +572,29 @@ test("waits while GitHub cannot tell which head auto-merge was enabled on", asyn
 	pull.pushes.push(pushed);
 	await step.pass(fake.deps);
 	expect(fake.mutations).toEqual(["disarm 1", "arm 1 b"]);
+});
+
+describe("a pushed head GitHub queued before a pass turned the earlier head's request off", () => {
+	const queued = async (by: string, change: Partial<Pull>) => {
+		const fake = new Fake("github");
+		const pull = fake.open();
+		const options = { repository: REPOSITORY, base: "main", state: tempDir(), deny: [], check: async () => [] };
+		const step = new Dependabot(options);
+		await step.pass(fake.deps);
+		fake.push(pull, B, change);
+		fake.enqueue(pull, by);
+		fake.now += MINUTE;
+		await step.pass(fake.deps);
+		await step.pass(fake.deps);
+		return fake.mutations;
+	};
+	test.each<Partial<Pull>>([{ committer: "octocat" }, { labels: ["quest:active"] }])(
+		"leaves the queue when refused: %j",
+		async (change) => expect(await queued("gate", change)).toEqual(["arm 1 a", "dequeue 1"]),
+	);
+	test("stays when eligible", async () => expect(await queued("gate", {})).toEqual(["arm 1 a"]));
+	test("stays when a person queued it", async () =>
+		expect(await queued("maintainer", { committer: "octocat" })).toEqual(["arm 1 a"]));
 });
 
 test("a base no queue tests gets no request", async () => {

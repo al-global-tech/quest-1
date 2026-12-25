@@ -368,8 +368,9 @@ the PR's code:
 | Another author's, other bots included | Ignored |
 
 Both sides of a rename count. A request passes the same gates as
-`quest merge --land`: a hold, a failed check, an unanswered finding, a required
-review, or a `quest check` finding refuses it until that clears. To land a PR
+`quest merge --land`: a hold, a failed check, requested changes, an unanswered
+finding, or a `quest check` finding refuses it until that clears. A missing
+approval refuses nothing, since auto-merge waits for it. To land a PR
 the watcher left, review it and run `quest merge <pr> --land <sha>`.
 
 ## Plan the next actions

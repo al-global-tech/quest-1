@@ -135,7 +135,9 @@ maintainer, as for a lockfile that must change together with something else.
   rerun.
 - GitHub can keep auto-merge on across a push. The watcher turns off a
   Dependabot PR's request made for an earlier head, a person's included, and
-  judges the new head. It never touches a request made on the current head.
+  judges the new head. If GitHub already queued a head the watcher refuses for
+  the watcher's own earlier request, it takes that head out of the queue. It
+  never touches a request made on the current head.
 
 It logs each reason it leaves a head once. `dependabot.json` in the state
 directory holds each PR's requested heads until the PR merges.
