@@ -85,8 +85,7 @@ function write(dir: string, files: Record<string, string>): void {
 const SH = `#!${pathExecutable("sh", process.env, process.platform) ?? "/bin/sh"}`;
 
 /**
- * A PATH directory with a `quest` whose gate runs its command at once, a `nix` whose `develop <flake> --command`
- * runs its command in a dev shell exporting `RUSTFLAGS=shell` (or what `.git/stub-rustflags` holds), a session
+ * A PATH directory with a `nix` whose `develop <flake> --command` runs its command in a dev shell exporting `RUSTFLAGS=shell` (or what `.git/stub-rustflags` holds), a session
  * `TMPDIR`, `QUEST_DEV_SHELL` and `out` in the checkout, a Cargo home of its own in the repository's `.git/cargo-home`
  * (or the directory `.git/stub-state` names), and `STUB_METADATA` (unless set, the
  * repository's `.git/stub-metadata.json`), whose hook prints a line before the capture of its environment, whose
@@ -98,7 +97,6 @@ function stubs(): { bin: string; log: string } {
 	const bin = tempDir();
 	const log = join(bin, "log");
 	const script = (body: string) => `${SH}\necho "$(basename "$0") $*" >> ${quote(log)}\n${body}\n`;
-	writeFileSync(join(bin, "quest"), script('[ "$1" = gate ] || exit 99\nshift\nexec "$@"'), { mode: 0o755 });
 	writeFileSync(
 		join(bin, "nix"),
 		script(
@@ -213,7 +211,13 @@ async function runIn(
 			},
 			// The test's own config home, since Bun's homedir() ignores the HOME packages/test-support sets: the host's
 			// config, such as its host metrics consent, would change the commands a run starts.
-			env: { PATH: `${bin}:${process.env.PATH}`, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, ...env },
+			// Its tasks run as inside an admitted command, so the host's other gates never hold them.
+			env: {
+				PATH: `${bin}:${process.env.PATH}`,
+				XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
+				QUEST_GATE_ADMITTED: "1",
+				...env,
+			},
 			now,
 			fetch: remoteFetch,
 			cpuFeatures,
@@ -239,8 +243,6 @@ test.if(posix)("a task starts once those it runs after pass, and independent tas
 	expect(events.slice(0, 2)).toEqual(["quest: build started", "quest: lint started"]);
 	expect(events.indexOf("quest: test started")).toBeGreaterThan(events.indexOf("quest: build passed in 0.0s"));
 	expect(out.stderr).toContain("quest: 3 passed\n");
-	// Every task runs through the gate.
-	expect(out.log.filter((line) => line.startsWith("quest gate "))).toHaveLength(3);
 });
 
 test.if(posix)("a failed task skips those after it while the others finish, and fails the run", async () => {
@@ -271,7 +273,7 @@ test.if(posix)("fail-fast stops the running tasks and starts no more", async () 
 	});
 	const out = await runIn(dir, { all: true, failFast: true });
 	expect(out.code).toBe(1);
-	expect(out.stderr).toContain("quest: slow cancelled in 0.0s: exit SIGTERM\n");
+	expect(out.stderr).toContain("quest: slow cancelled in 0.0s: exit 143\n");
 	expect(out.stderr).toContain("quest: 1 failed, 1 cancelled, 1 skipped\n");
 });
 
@@ -324,7 +326,7 @@ test.if(posix)("--no-phases starts both phases at once, and --fail-fast still st
 	const out = await runIn(dir, { tier: "gate", all: true, phases: false, failFast: true });
 	expect(out.code).toBe(1);
 	expect(out.stderr).toContain("quest: format failed");
-	expect(out.stderr).toContain("quest: build cancelled in 0.0s: exit SIGTERM\n");
+	expect(out.stderr).toContain("quest: build cancelled in 0.0s: exit 143\n");
 	expect(out.stderr).not.toContain("skipped");
 });
 
@@ -1241,7 +1243,7 @@ run = "false"
 	await expect(go({ only: ["bad"] })).rejects.toThrow(`devShells.${nixSystem()}.missing`);
 });
 
-test.if(posix)("named shells run uncached tasks outside an entered default shell", async () => {
+test.if(posix)("an uncached task reuses its shell's capture, and enters the shell without one", async () => {
 	const dir = repository({
 		"flake.nix": "{}",
 		"quest.toml": [
@@ -1249,13 +1251,25 @@ test.if(posix)("named shells run uncached tasks outside an entered default shell
 			'[tests.web]\ntier="pr"\nrun="echo ok"\n',
 		].join(""),
 	});
-	for (const cache of [true, false]) {
-		const out = await runIn(dir, { all: true, cache }, { XDG_CACHE_HOME: tempDir(), ...entered(dir) });
-		expect(ran(out)).toEqual(["job | server", "web | ok"]);
-		expect(out.log).toContain(
-			`nix develop ${dir}#devShells.${nixSystem()}.server --command bash -eo pipefail -c echo $STUB_NAME`,
-		);
-	}
+	// Its shell names nothing in the checkout, or each run's own stub directory on PATH would key its own capture.
+	write(dir, { ".git/stub-state": tempDir() });
+	const env = { XDG_CACHE_HOME: tempDir(), ...entered(dir) };
+	const go = async (cache: boolean, extra: NodeJS.ProcessEnv = {}) => {
+		const out = await runIn(dir, { all: true, cache }, { ...env, ...extra });
+		expect(out.code, out.stderr).toBe(0);
+		expect(out.stdout).toContain("job | server\n");
+		return out.log.filter((line) => line.startsWith(`nix develop ${dir}#devShells.${nixSystem()}.server`));
+	};
+	const enters = [`nix develop ${dir}#devShells.${nixSystem()}.server --command bash -eo pipefail -c echo $STUB_NAME`];
+	expect(await go(true)).toEqual([expect.stringContaining("quest-env")]);
+	expect(await go(true)).toEqual([]);
+	expect(await go(false)).toEqual(enters);
+	expect(await go(true, { QUEST_NO_SHELL_ENV_CACHE: "1" })).toEqual(enters);
+	// A hook exporting a secret reproduces only live, which its capture finds out once.
+	write(dir, { ".git/stub-hook": "export GH_TOKEN=hook" });
+	env.XDG_CACHE_HOME = tempDir();
+	expect(await go(true)).toEqual([expect.stringContaining("quest-env"), ...enters]);
+	expect(await go(true)).toEqual(enters);
 });
 
 test.if(posix)("Cargo metadata comes from the workspace task's named shell", async () => {
@@ -2236,7 +2250,7 @@ test.if(posix)(
 		const explain = async (env = base, name = "test") => {
 			const out = await runIn(dir, { all: true, explainKey: name }, env);
 			expect(out.code, out.stderr).toBe(0);
-			expect(out.log.filter((line) => line.startsWith("quest gate"))).toEqual([]);
+			expect(out.stderr).not.toContain(" started\n");
 			expect(out.stdout + out.stderr).not.toMatch(/hidden|retry|echo/);
 			return explained(out);
 		};
@@ -2343,7 +2357,7 @@ test.if(posix)("explain-key says why a task is uncached, and refuses an unknown 
 	] as const) {
 		const out = await runIn(dir, { all: true, explainKey: name }, env);
 		expect(out.code, out.stderr).toBe(0);
-		expect(out.log.filter((line) => line.startsWith("quest gate"))).toEqual([]);
+		expect(out.stderr).not.toContain(" started\n");
 		const lines = explained(out);
 		expect(lines[`${name} uncached`]).toBe(reason);
 		// Its digest still enters those of the tasks after it.
@@ -3232,7 +3246,7 @@ test.if(posix)(
 		const stopped = await go({ failFast: true });
 		expect(stopped.code).toBe(1);
 		expect(stopped.stderr).toContain("quest: test:b failed in 0.0s: exit 3\n");
-		expect(stopped.stderr).toContain("quest: test:@s/a cancelled in 0.0s: exit SIGTERM\n");
+		expect(stopped.stderr).toContain("quest: test:@s/a cancelled in 0.0s: exit 143\n");
 		expect(crates()).not.toContain("@s/a");
 		expect(crates()).not.toContain("b");
 

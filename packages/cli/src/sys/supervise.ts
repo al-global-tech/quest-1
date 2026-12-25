@@ -1,7 +1,15 @@
 // Owning a command's descendants: a gated command runs as the leader of its own session, in a systemd user scope where
 // one is available, and everything it started is stopped once it ends.
-import { type ExecFileSyncOptionsWithStringEncoding, execFileSync, spawn, spawnSync } from "node:child_process";
+import {
+	type ChildProcess,
+	type ExecFileSyncOptionsWithStringEncoding,
+	execFileSync,
+	type SpawnOptions,
+	spawn,
+	spawnSync,
+} from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { constants, hostname } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -100,11 +108,12 @@ const SYSTEMD: ExecFileSyncOptionsWithStringEncoding = {
 };
 
 /** Whether a systemd user manager can hold a command in a scope; `--expand-environment` needs systemd 254. */
-function userManager(): boolean {
+function userManager(env: NodeJS.ProcessEnv): boolean {
 	if (process.platform !== "linux") return false;
+	const options = { ...SYSTEMD, env };
 	try {
-		execFileSync("systemctl", ["--user", "show", "--property=Version"], SYSTEMD);
-		return Number(/^systemd (\d+)/.exec(execFileSync("systemd-run", ["--version"], SYSTEMD))?.[1]) >= 254;
+		execFileSync("systemctl", ["--user", "show", "--property=Version"], options);
+		return Number(/^systemd (\d+)/.exec(execFileSync("systemd-run", ["--version"], options))?.[1]) >= 254;
 	} catch {
 		return false;
 	}
@@ -115,7 +124,7 @@ const UNIT = "QUEST_GATE_UNIT";
 
 /** A name for a systemd scope to hold one command, or undefined without a user manager. */
 export const scopeUnit = (env: NodeJS.ProcessEnv = process.env) =>
-	env[UNIT] || userManager() ? `quest-gate-${randomUUID()}.scope` : undefined;
+	env[UNIT] || userManager(env) ? `quest-gate-${randomUUID()}.scope` : undefined;
 
 /** SIGKILL whatever scope `unit` still holds (see its `KillSignal`), returning once it is empty, or throwing when a broken user bus never answers. */
 export function stopScope(unit: string, timeout = SYSTEMD.timeout): void {
@@ -125,8 +134,31 @@ export function stopScope(unit: string, timeout = SYSTEMD.timeout): void {
 		throw new Error(`cannot confirm that ${unit} stopped: ${error?.message ?? stderr.trim()}`);
 }
 
+/** Where a command runs and its output goes. */
+export interface Placement {
+	/** Its working directory; this process's when omitted. */
+	cwd?: string;
+	/** Reads its output, with no input; it inherits this process's streams when omitted. */
+	output?(stdout: NodeJS.ReadableStream, stderr: NodeJS.ReadableStream): void;
+}
+
+/** How to spawn a command there. */
+const placed = ({ cwd, output }: Placement): SpawnOptions => ({
+	cwd,
+	stdio: output ? ["ignore", "pipe", "pipe"] : "inherit",
+});
+
+/** Hand a spawned command's output to its reader, returning the wait for the rest of it once the command has stopped. */
+function reading(child: ChildProcess, { output }: Placement): () => Promise<unknown> {
+	if (!output) return async () => {};
+	const closed = once(child, "close");
+	closed.catch(() => {}); // The command's own promise reports why it never started.
+	output(child.stdout!, child.stderr!);
+	return () => closed;
+}
+
 /** How `supervise` runs a command. */
-export interface SuperviseOptions {
+export interface SuperviseOptions extends Placement {
 	/** Whether an enclosing gate already runs the command at its priority. */
 	nested?: boolean;
 	/** The systemd scope to hold the command in, from `scopeUnit`. */
@@ -136,7 +168,7 @@ export interface SuperviseOptions {
 }
 
 /**
- * Run a command with inherited streams and resolve with its exit status once everything it started has stopped.
+ * Run a command and resolve with its exit status once everything it started has stopped and its output was read.
  *
  * On POSIX the command leads a session of its own, so a terminal's signals reach only Quest, which delivers each
  * exactly once, to every group of that session: a nested gate in it passes the signal on to its own. After a signal,
@@ -152,9 +184,9 @@ export async function supervise(
 	command: string[],
 	env: NodeJS.ProcessEnv,
 	cancel: Cancellation,
-	{ nested = false, unit, timeout }: SuperviseOptions = {},
+	{ nested = false, unit, timeout, ...placement }: SuperviseOptions = {},
 ): Promise<number> {
-	if (process.platform === "win32") return job(command, env, cancel);
+	if (process.platform === "win32") return job(command, env, cancel, placement);
 	const scope = ["systemd-run", "--user", "--scope", "--quiet", "--collect", `--unit=${unit}`].concat(
 		["--slice=background.slice", "--property=CPUWeight=100", "--property=KillSignal=SIGKILL"],
 		env[UNIT] ? [`--property=BindsTo=${env[UNIT]}`, `--property=After=${env[UNIT]}`] : [],
@@ -165,10 +197,11 @@ export async function supervise(
 	const niceness = unit || nested ? "0" : "10";
 	const [file, ...args] = [...(unit ? scope : []), "nice", "-n", niceness, "--", ...command];
 	const child = spawn(file!, args, {
+		...placed(placement),
 		env: unit ? { ...env, [UNIT]: unit } : env,
-		stdio: "inherit",
 		detached: true,
 	});
+	const read = reading(child, placement);
 	const exit = new Promise<number>((resolve, reject) => {
 		child.once("error", reject);
 		child.once("exit", (code, signal) => resolve(code ?? 128 + constants.signals[signal!]));
@@ -195,6 +228,7 @@ export async function supervise(
 		unfollow();
 		if (unit) stopScope(unit);
 		else reap(pid);
+		await read();
 	}
 }
 
@@ -202,19 +236,27 @@ export async function supervise(
  * Run the command under a stub in a Windows Job Object, which stops every descendant once the stub exits (see job.ts).
  * A console's Ctrl-C reaches every process on it, so only Quest's own cancellation, such as a deadline, ends the stub.
  */
-export async function job(command: string[], env: NodeJS.ProcessEnv, cancel: Cancellation): Promise<number> {
+export async function job(
+	command: string[],
+	env: NodeJS.ProcessEnv,
+	cancel: Cancellation,
+	placement: Placement = {},
+): Promise<number> {
 	const [[file, ...args], stub] = stubbed(command, env);
-	const child = spawn(file!, args, { env: stub, stdio: "inherit" });
+	const child = spawn(file!, args, { ...placed(placement), env: stub });
+	const read = reading(child, placement);
 	const unfollow = follow(
 		cancel,
 		() => void (typeof cancel.signal.reason === "string" || child.kill()),
 		() => void child.kill("SIGKILL"),
 	);
 	try {
-		return await new Promise<number>((resolve, reject) => {
+		const status = await new Promise<number>((resolve, reject) => {
 			child.once("error", reject);
 			child.once("exit", (code, signal) => resolve(code ?? 128 + constants.signals[signal!]));
 		});
+		await read();
+		return status;
 	} finally {
 		unfollow();
 	}

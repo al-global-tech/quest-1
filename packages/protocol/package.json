@@ -6,7 +6,7 @@
 		"./*": "./src/*.ts"
 	},
 	"scripts": {
-		"test": "cd ../.. && bun test packages/protocol"
+		"test": "cd ../.. && bun test --parallel=$QUEST_WORKERS packages/protocol"
 	},
 	"devDependencies": {
 		"@kixel-ai/quest-test-support": "workspace:*"
