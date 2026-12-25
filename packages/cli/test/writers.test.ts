@@ -95,7 +95,7 @@ test("a review goes on without an unavailable answer, always saying so", async (
 		const { state, warnings } = await reading(respond);
 		expect(state).toBeNull();
 		expect(warnings).toEqual([expect.stringContaining(`${endpoint} ${reason}`)]);
-		expect(warnings[0]).toContain("Remote review levels may be missing");
+		expect(warnings[0]).toContain("Remote review levels and open findings may be missing");
 	}
 	// A query token alone reads nothing.
 	const host = { XDG_CONFIG_HOME: new Tree().path, QUEST_INGEST_URL: env.QUEST_INGEST_URL, QUEST_QUERY_TOKEN: "q" };
