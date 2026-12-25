@@ -8,6 +8,7 @@ import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import type { recorded } from "../telemetry/models-record";
 import type { Skip } from "./errors";
 import { REVIEW_HARNESSES, type ReviewHarness } from "./harness";
+import type { Transport } from "./process";
 
 export const SEVERITIES = ["high", "medium", "low"] as const;
 
@@ -185,15 +186,23 @@ export type ReviewOptions = BaseOptions & {
 	accept?: string;
 };
 
+/** The highest level a PR was reviewed at, or null when none was recorded, and whether a second seat ever ran. */
+export interface ReviewFloor {
+	level: Size | null;
+	twoSeats: boolean;
+}
+
 export interface ReviewDependencies {
 	env: NodeJS.ProcessEnv;
+	/** Runs the reviewers' CLIs, as child processes by default. */
+	transport?: Transport;
 	/**
 	 * The `## Models` record of the open PR from `branch` into `base`, or null when it has none; without
 	 * it, only the options pick the reviewer.
 	 */
 	models?: (root: string, base: string, branch: string) => Promise<PullModels | null>;
-	/** The highest level any host reviewed the open PR at, or null when none did, below which no run goes. */
-	level?: (pull: IdentifiedPull) => Promise<Size | null>;
+	/** What any host already reviewed the open PR at, below which no run goes. */
+	floor?: (pull: IdentifiedPull) => Promise<ReviewFloor>;
 	/**
 	 * Fails unless the run can be recorded, before any reviewer spends a round, and returns the open PR it records on,
 	 * or null when there is none; without it, nothing is checked.

@@ -2,7 +2,6 @@
 
 import { mkdirSync, rmSync } from "node:fs";
 import type { Size } from "@kixel-ai/quest-core/doc";
-import { CLAUDE_ASK } from "@kixel-ai/quest-core/experiments";
 import type { Routing } from "@kixel-ai/quest-core/record";
 import { securityFinding, type WriterComment } from "@kixel-ai/quest-github/review-trust";
 import { sameModel } from "../telemetry/models-record";
@@ -20,6 +19,7 @@ import { covers, present, roundDiff } from "./history";
 import { changedPaths, instructionsPrompt } from "./instructions";
 import type { ReviewModel } from "./models";
 import { copyOf, remembered } from "./outcomes";
+import type { Transport } from "./process";
 import { laterPrompt } from "./prompt";
 import { type Fresh, freshRound, type Opening, type RetryBudget } from "./round";
 import { prepare, saveSchema } from "./runner";
@@ -281,9 +281,11 @@ interface Shared {
 	/** The branch's own prefix for its seats' diff directories, since other branches' reviews share `dir`. */
 	diffs: string;
 	env: NodeJS.ProcessEnv;
+	/** Runs the reviewers' CLIs, as child processes by default. */
+	transport?: Transport;
 	queued: (session: Spent) => void;
 	/** What a seat running `entry` was routed for. */
-	routing?: (entry: ReviewModel, opening: Opening) => Routing;
+	routing?: (entry: ReviewModel) => Routing;
 	signal: AbortSignal;
 	/**
 	 * Marks the seat ready, its CLI prepared or its round repeated, and settles once every seat is, so no seat spends a
@@ -415,7 +417,7 @@ async function reviewWith(
 		};
 	}
 
-	const cli = await prepare(harness, root, shared.env, shared.signal);
+	const cli = await prepare(harness, root, shared.env, shared);
 	await shared.ready();
 
 	const replySchema = schema(earlier.length, shared.contributor !== null);
@@ -481,9 +483,8 @@ async function reviewWith(
 				}),
 			};
 		}
-		const routing = shared.routing?.(picked, opening);
+		const routing = shared.routing?.(picked);
 		ran = await freshRound({
-			direct: routing?.experiments?.[CLAUDE_ASK.id] === "B",
 			cli,
 			harness,
 			context,
