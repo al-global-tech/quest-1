@@ -2,7 +2,7 @@
 
 import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { homedir, hostname } from "node:os";
+import { hostname } from "node:os";
 import { FINDERS, type Finder } from "@kixel-ai/quest-core/breakage";
 import { InputError } from "@kixel-ai/quest-core/forge";
 import { QUERY_FORMATS, type QueryFormat } from "@kixel-ai/quest-protocol/query";
@@ -12,37 +12,12 @@ import { lockFile } from "../sys/lock";
 import { removeSender } from "../sys/service";
 import { envSession, envSessions } from "../sys/session";
 import { type FlushDependencies, flush, RECORDS_INTERVAL, schedule } from "../telemetry/flush";
-import { implementerLine, invokingSession, sessionWriter } from "../telemetry/implementer";
 import { QUERY_TOKEN, query, SCHEMA_SQL, SERVER_URL } from "../telemetry/query";
 import { namedHarness, type RouteOptions, routeCommand, routeOptions, saveRoute } from "../telemetry/route-command";
 import { BACKOFF_START, background, parseInstant, reportIncident } from "../telemetry/send";
 import { pricingKey, runTokenMax } from "../telemetry/sessions";
 import { nonEmpty, positiveInteger } from "./arguments";
 import { type Cli, DOCS, UsageError } from "./cli";
-
-/** Register `quest implementer`. */
-export function registerImplementer(cli: Cli): void {
-	const { print, program } = cli;
-	program
-		.command("implementer")
-		.summary("Print the running agent session's Implementer line, read from its transcript")
-		.description(
-			"Print the `Implementer: <harness>, <model>, <effort>` line of the running agent session, naming the " +
-				"model and effort with the most spend in its transcript, or in Antigravity its routed entry. In Claude Code, run it outside any `sh -c` script " +
-				"with quest setup's hook installed. Fails outside an agent session, without token-max, or when the " +
-				"session cannot be told apart.\n\n" +
-				`${DOCS}/routing.md`,
-		)
-		.addOption(new Option("--claude-session <id>").argParser(nonEmpty).hideHelp())
-		.action((options: { claudeSession?: string }) => {
-			const writer = sessionWriter(invokingSession(process.env, options.claudeSession), {
-				env: process.env,
-				home: homedir(),
-				sessions: runTokenMax,
-			});
-			print(implementerLine(writer));
-		});
-}
 
 /** Register `quest query`. */
 export function registerQuery(cli: Cli): void {

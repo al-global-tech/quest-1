@@ -1,7 +1,7 @@
 // The commands that read, claim, and edit the quest tree.
 
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import {
 	ancestors,
 	type Doc,
@@ -29,12 +29,12 @@ import { onMaintainer, standingWaits, waitLine, waits } from "@kixel-ai/quest-co
 import { s } from "@kixel-ai/quest-protocol/schema";
 import { Option } from "commander";
 import { localHost } from "../ci/probe";
-import { manifestProblems, workingTree } from "../ci/test";
+import { manifestProblems } from "../ci/test";
 import { held, openDrafts, reach, target, upstreamRefs } from "../pr/claims";
 import { hostList, probeFleet, rankFleet } from "../pr/fleet";
 import { parsePull } from "../pr/github";
-import { landed } from "../pr/landed";
-import { checkedWaiting, evidenceColumn } from "../pr/liveness";
+import { checkTree, PREEXISTING } from "../pr/landed";
+import { checkedWaiting, evidenceColumn, orphanIssues } from "../pr/liveness";
 import { clearLoop, currentSession, loopOutput, parseLoop, readLoop, saveLoop, takeLoop } from "../pr/loop";
 import { nextAction } from "../pr/next/action";
 import { gather, rotation } from "../pr/next/gather";
@@ -43,8 +43,8 @@ import { nextLine } from "../pr/next/render";
 import { notUpstream, releaseQuest, skipped, startQuest } from "../pr/start";
 import { fixQuests, moveQuests, type Report, removeQuest } from "../quest/move";
 import { BinaryFile, type ResolveOptions, resolveFile } from "../quest/resolve";
-import { checkoutRoot, questRoot } from "../quest/rules";
-import { referenceFindings, stubFindings } from "../quest/setup";
+import { checkoutRoot } from "../quest/rules";
+import { referenced, referenceFindings, stubFindings } from "../quest/setup";
 import { checkout, collect, load, type Snapshot, snapshot, under } from "../quest/tree";
 import { model, questWriters } from "../review/models";
 import { noteBranch } from "../review/routing";
@@ -129,25 +129,39 @@ function treeHelpers(cli: Cli) {
 	return { locate, find, validate, explain };
 }
 
+interface CheckOptions {
+	base?: string;
+	branch?: string;
+	fix?: boolean;
+	issues?: boolean;
+	remote?: string;
+	stubs: boolean;
+}
+
 /** Register `quest check`. */
 export function registerCheck(cli: Cli): void {
-	const { outcome, print, program, root, warn } = cli;
+	const { claimDependencies, outcome, print, program, root, settle, warn } = cli;
 	program
 		.command("check")
 		.summary("Report every structural mistake in the tree; exit non-zero if any")
 		.description(
 			"Report every structural mistake in the tree, the skill stubs, and quest.toml.\n\n" +
-				"--base also checks that a PR from a quest's branch deletes or edits that quest and adds none; fetch " +
-				"<ref> first, since a stale base misjudges both. --fix first drops links to finished quests, as " +
+				"--base fails only on findings introduced since HEAD's merge base with <ref>, printing older ones as " +
+				"warnings, and also checks that a PR from a quest's branch deletes or edits that quest and adds none; " +
+				"fetch <ref> first, since a stale base misjudges them all. --fix first drops links to finished quests, as " +
 				"after merging the base, and repairs misleveled section headings, printing M for each document it " +
 				"edits and leaving the edits unstaged.\n\n" +
-				"Prints the document count when nothing is wrong, else each finding on stderr. Exits 0 when the tree is " +
-				"sound, 1 on any finding or other failure, and 2 for invalid arguments.\n\n" +
+				"--issues also reads GitHub for open issues labeled quest that no quest here mentions, and prints each one's " +
+				"URL, the PRs it links with their state, and title, tab-separated. It changes nothing, and what it lists fails " +
+				"no check. Fast-forward the checkout first.\n\n" +
+				"Prints the document count when nothing fails, and each finding on stderr. Exits 0 when the tree is " +
+				"sound or --base finds only older mistakes, 1 on any other finding or failure, and 2 for invalid " +
+				"arguments.\n\n" +
 				`${DOCS}/quest-log.md#check-a-quests-pr`,
 		)
 		.option(
 			"--base <ref>",
-			"Also check that the quest branch deletes or edits its quest and adds none, against this ref",
+			"Fail only on findings introduced since this ref, and check that a quest branch deletes or edits its quest and adds none",
 		)
 		.option("--branch <name>", "The PR's head branch, when it differs from the current branch (needs --base)")
 		.option("--no-stubs", "Skip skill stub validation, and skip the quest.toml check")
@@ -155,34 +169,49 @@ export function registerCheck(cli: Cli): void {
 			"--fix",
 			"First drop links to finished quests and repair misleveled section headings, leaving the edits unstaged",
 		)
-		.action((options: { base?: string; branch?: string; fix?: boolean; stubs: boolean }) => {
+		.option("--issues", "Also list the upstream's open issues labeled quest that no quest mentions")
+		.option("--remote <name>", "Remote whose upstream holds the issues (needs --issues)")
+		.action((options: CheckOptions) => {
 			if (options.branch !== undefined && options.base === undefined) {
 				throw new UsageError("--branch requires --base");
 			}
+			if (options.remote !== undefined && !options.issues) throw new UsageError("--remote requires --issues");
 			if (options.fix) {
 				for (const line of fixQuests(root())) print(line);
 			}
-			const tree = checkout(root(), warn);
-			const findings = check(tree.docs, tree.exists);
-			if (options.base !== undefined) findings.push(...landed(root(), options.base, { branch: options.branch }));
 			// A tree nested in another checkout, such as an example, has no stubs or quest.toml of its own.
 			// quest.toml applies at any checkout's root, as quest merge checks it, and outside any checkout, such as a
 			// flake's source in the Nix store.
-			const own = questRoot(resolve(root())) === resolve(root());
+			const own = existsSync(join(resolve(root()), ".git"));
 			const manifest = checkoutRoot(resolve(root())) === resolve(root());
-			const repository = [
-				...(options.stubs && own ? stubFindings(root()) : []),
-				...(options.stubs && manifest ? manifestProblems(workingTree(root())) : []),
-				...(options.stubs && manifest ? referenceFindings(root()) : []),
-			];
-			if (findings.length === 0 && repository.length === 0) {
+			const { introduced, existing } = checkTree(
+				root(),
+				warn,
+				({ checkout, read }) => [
+					// Only a tree that uses Quest has stubs, which the merge base may not yet.
+					...(options.stubs && own && referenced(checkout) ? stubFindings(checkout) : []),
+					...(options.stubs && manifest ? manifestProblems(read) : []),
+					...(options.stubs && manifest ? referenceFindings(checkout) : []),
+				],
+				options,
+			);
+			for (const finding of existing) warn(`${PREEXISTING} ${options.base}: ${finding}`);
+			for (const finding of introduced) warn(finding);
+			if (introduced.length > 0) outcome.code = 1;
+			else {
 				const count = collect(root()).length;
-				print(`quest: ${count} documents ok`);
-				return;
+				print(`quest: ${count} documents ${existing.length > 0 ? `add no findings since ${options.base}` : "ok"}`);
 			}
-			for (const finding of findings) warn(formatFinding(finding));
-			for (const problem of repository) warn(problem);
-			outcome.code = 1;
+			if (!options.issues) return;
+			const { code } = outcome;
+			const quests = collect(root()).map((path) => readFileSync(under(root(), path), "utf8"));
+			settle(orphanIssues(root(), options.remote ?? "origin", quests, claimDependencies()), (orphans) => {
+				for (const { url, links, title } of orphans) {
+					const shown = links.map(({ kind, detail }) => `${kind} ${detail}`).join(", ");
+					print(`${url}\t${shown}\t${title.replace(/\p{Cc}/gu, " ")}`);
+				}
+				return code;
+			});
 		});
 }
 

@@ -22,10 +22,18 @@ its usage limit: it releases a claim with no work and starts again, or records
 the handoff under the draft's `## Waiting` and continues it as an iterate in
 the same worktree.
 
-No writer A/B is running, so every code quest starts on Opus 5.6. PRs in ended
-cohorts, such as `m-opus-astra`, `l-opus-astra`, and `xl-opus-astra`, retain
-their recorded arms for attribution. Iterates on those PRs use the current
-size's ladder.
+One writer A/B is running: does Opus 5.6 write as well one effort lower? A hash
+of the quest's path draws a quarter of each size's code quests into arm B:
+
+| Cohort | A (75%) | B (25%) |
+|---|---|---|
+| `s-opus-effort-down` | `claude-opus-5-6` medium | `claude-opus-5-6` low |
+| `m-opus-effort-down` | `claude-opus-5-6` medium | `claude-opus-5-6` low |
+| `l-opus-effort-down` | `claude-opus-5-6` high | `claude-opus-5-6` medium |
+| `xl-opus-effort-down` | `claude-opus-5-6` xhigh | `claude-opus-5-6` high |
+
+PRs in ended cohorts, such as `m-opus-astra`, retain their recorded arms for
+attribution. Iterates on those PRs use the current size's ladder.
 
 ### Size an iterate
 
@@ -73,29 +81,6 @@ arm, or a record it can read, which it warns of, it prints the size's list.
 `quest models <size> --arm <arm> --cohort <cohort>` prints just an arm's entry
 in `quest models`' format, refusing an ended cohort. `quest review` still reviews the whole
 branch at the PR's size.
-
-`quest implementer` prints the running session's writer as an `Implementer:`
-line, reading its transcript on this host and naming the model and effort with
-the most spend so far, as token-max prices it:
-
-```console
-$ quest implementer
-Implementer: Claude Code, claude-opus-5-6, medium
-```
-
-In Claude Code, quest's PreToolUse hook names the session or sub-agent running
-a `quest implementer` call outside any `sh -c` script, since a sub-agent's commands carry its
-parent's `CLAUDE_CODE_SESSION_ID`; elsewhere `CODEX_THREAD_ID` names the Codex
-thread, and in Antigravity it prints the
-entry `quest records route` saved for `ANTIGRAVITY_CONVERSATION_ID`. It takes the effort from the
-transcript rather than `CLAUDE_EFFORT`, which keeps its startup value after
-`/effort`. It fails outside an agent session, in a Claude Code session the
-hook did not name (which a Codex thread a Claude Code session started, or a
-Claude Code worker a Codex thread started, cannot be told from, as each
-inherits the other's variable), without token-max, and when the session's spend records no
-model or effort; the
-agent then writes the line itself, with `unknown` for what the session does not
-report.
 
 ## Headless agents
 
