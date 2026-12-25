@@ -5,8 +5,8 @@
 // - CLICKHOUSE_URL: ClickHouse's HTTP interface (default http://127.0.0.1:8123)
 // - CLICKHOUSE_USER, CLICKHOUSE_PASSWORD: a user with DDL, insert, and access-management rights (default user `default`)
 // - CLICKHOUSE_RO_PASSWORD: the password migrations give the read-only `quest_ro` user
-// - QUEST_QUERY_TOKEN_SHA256: comma-separated hex SHA-256 digests of the bearer tokens `/api/query` and
-//   `/api/health` accept
+// - QUEST_QUERY_TOKEN_SHA256: comma-separated hex SHA-256 digests of the bearer tokens `/api/query`,
+//   `/api/health` and `/api/runaways` accept
 // - QUEST_EXPECTED_HOSTS: comma-separated always-on hosts whose stale or missing heartbeat degrades `/api/health`;
 //   unset, every host's heartbeat is informational
 // - QUEST_HEARTBEAT_STALE_MINUTES: the heartbeat age `/api/health` calls stale (default 120); `?stale=` overrides it
@@ -39,7 +39,9 @@ import {
 	type HealthConfig,
 	handleHealth,
 	handleHealthz,
+	handleRunaways,
 	STALE_MINUTES,
+	sharedHealth,
 	staleMinutes,
 } from "./health";
 import { handleIngest, isIngest } from "./ingest";
@@ -74,19 +76,24 @@ interface Config {
 
 const notFound = () => new Response("not found\n", { status: 404 });
 
-/** HTTP routes for Bun. */
+/** HTTP routes for Bun, and the background loop that keeps their health checks fresh. */
 export function routes(config: Config) {
-	const health: HealthConfig = config.health ?? {
-		expectedHosts: [],
-		staleMinutes: STALE_MINUTES,
-		redelivery: () => ({ status: "unconfigured" }),
-	};
+	const health = sharedHealth(
+		config.query.readonly,
+		config.health ?? {
+			expectedHosts: [],
+			staleMinutes: STALE_MINUTES,
+			redelivery: () => ({ status: "unconfigured" }),
+		},
+	);
 	const site = config.verifyAccess && dashboard(config.verifyAccess, config.query.readonly, health);
 	return {
+		healthLoop: health.loop,
 		fetch: async (request: Request): Promise<Response> => {
 			const path = new URL(request.url).pathname;
-			if (path === "/healthz") return handleHealthz(request, config.query.readonly, health);
+			if (path === "/healthz") return handleHealthz(request, config.query.readonly, health.config);
 			if (path === "/api/health") return handleHealth(request, config.query, health);
+			if (path === "/api/runaways") return handleRunaways(request, config.query, health);
 			if (path === "/webhooks/github") return config.webhook ? handleWebhook(request, config.webhook) : notFound();
 			if (path === QUERY_PATH) return handleQuery(request, config.query);
 			if (isIngest(path)) return handleIngest(request, path, config.ingest, config.query.readonly);
@@ -166,6 +173,31 @@ if (import.meta.main) {
 			: undefined;
 	const { applied } = await migrate(admin, readonlyPassword);
 	console.log(applied.length === 0 ? "schema is current" : `applied migrations ${applied.join(", ")}`);
+	const { healthLoop, ...handlers } = routes({
+		verifyAccess,
+		webhook,
+		health: {
+			expectedHosts: expected,
+			staleMinutes: stale,
+			queueStallMinutes: stall,
+			disabledStreams: disabled,
+			redelivery: redelivery ? redelivery.state : () => ({ status: "unconfigured" }),
+		},
+		query: {
+			readonly: { url, user: READONLY_USER, password: readonlyPassword, database: DATABASE },
+			tokens: queryTokens,
+		},
+		ingest: {
+			db,
+			canPush: gh?.canPush,
+			readToken: gh?.readToken,
+			queueSenders: senders,
+			tokens,
+			taskCacheTokens,
+			oidc: oidcOwners.length === 0 ? null : { verify: verifier(), owners: oidcOwners },
+			now: Date.now,
+		},
+	});
 	const server = Bun.serve({
 		hostname: process.env.HOST || "127.0.0.1",
 		port: Number(process.env.PORT || 8080),
@@ -173,33 +205,9 @@ if (import.meta.main) {
 		idleTimeout: 30,
 		// Each handler bounds its own body; this only stops Bun buffering more than the largest takes.
 		maxRequestBodySize: Math.max(WEBHOOK_LIMIT, ...Object.values(INGEST).map((e) => e.limit)),
-		...routes({
-			verifyAccess,
-			webhook,
-			health: {
-				expectedHosts: expected,
-				staleMinutes: stale,
-				queueStallMinutes: stall,
-				disabledStreams: disabled,
-				redelivery: redelivery ? redelivery.state : () => ({ status: "unconfigured" }),
-			},
-			query: {
-				readonly: { url, user: READONLY_USER, password: readonlyPassword, database: DATABASE },
-				tokens: queryTokens,
-			},
-			ingest: {
-				db,
-				canPush: gh?.canPush,
-				readToken: gh?.readToken,
-				queueSenders: senders,
-				tokens,
-				taskCacheTokens,
-				oidc: oidcOwners.length === 0 ? null : { verify: verifier(), owners: oidcOwners },
-				now: Date.now,
-			},
-		}),
+		...handlers,
 	});
-	const loops = [redelivery, repositories, culprits].filter((loop) => loop !== null);
+	const loops = [healthLoop, redelivery, repositories, culprits].filter((loop) => loop !== null);
 	for (const loop of loops) loop.start();
 	const signals = ["SIGTERM", "SIGINT"] as const;
 	const exit = async () => {
