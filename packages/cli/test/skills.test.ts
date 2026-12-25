@@ -251,7 +251,7 @@ test("the maintainer settles PR decisions, and no shipped text names the retired
 	expect(guideSections(["Merge picks"])).toMatch(/`decisions pending`.*needs a `Maintainer:` entry in `## Decisions`/);
 	expect(skill("run")!.body).toMatch(/`decisions_pending`, ask each/);
 	expect(skill("afk")!.body).toMatch(/Hard gates[\s\S]*Decisions `quest review` flagged/);
-	expect(skill("review")!.body).toMatch(/`quest review accept` needs `--user-asked`.*a merge pick is none/);
+	expect(skill("review")!.body).toMatch(/`quest review accept [^`]*` needs `--user-asked`.*a merge pick is none/);
 	for (const { name, instructions } of SKILLS)
 		expect(instructions, name).not.toMatch(/quest[- ]advi[cs]e|advisor|next (decide|revise)|QUEST_AFK_UNLOCK/i);
 });
