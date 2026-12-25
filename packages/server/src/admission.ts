@@ -64,13 +64,13 @@ export interface Admitted {
 }
 
 /**
- * The IDs of the repositories in `asked` that `poster` can push to, by answers GitHub may have given minutes ago. Fails
- * when GitHub cannot say for one, as {@link unconfirmed} answers.
+ * The IDs of the repositories in `asked` that `poster` can push to, by answers GitHub may have given minutes ago, and
+ * the failures of the checks it could not answer.
  */
-export async function writable(poster: Poster, asked: Admitted[], config: IngestConfig): Promise<Set<number>> {
+export async function pushAccess(poster: Poster, asked: Admitted[], config: IngestConfig) {
 	const { canPush } = config;
 	const now = config.now();
-	const checked = await Promise.all(
+	const checked = await Promise.allSettled(
 		[...new Map(asked.map((each) => [each.repository_id, each])).values()].map(async (each) => {
 			if (!canPush || poster.kind !== "token") throw new Unconfirmed("no GitHub App or uploader ID");
 			const { repository_id: repository, installation } = each;
@@ -81,7 +81,17 @@ export async function writable(poster: Poster, asked: Admitted[], config: Ingest
 			return allowed ? [repository] : [];
 		}),
 	);
-	return new Set(checked.flat());
+	return {
+		allowed: new Set(checked.flatMap((check) => (check.status === "fulfilled" ? check.value : []))),
+		failures: checked.flatMap((check) => (check.status === "rejected" ? [check.reason as Unconfirmed] : [])),
+	};
+}
+
+/** {@link pushAccess}'s repositories, failing when GitHub cannot say for one, as {@link unconfirmed} answers. */
+export async function writable(poster: Poster, asked: Admitted[], config: IngestConfig): Promise<Set<number>> {
+	const { allowed, failures } = await pushAccess(poster, asked, config);
+	if (failures[0]) throw failures[0];
+	return allowed;
 }
 
 /** GitHub could not say whether a poster can push to a repository. */

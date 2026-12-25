@@ -24,7 +24,7 @@ import {
 	stateDirectory,
 	writeFailure,
 } from "../telemetry/send";
-import { coverage, ingestTarget, Refused, telemetryRecovery, telemetryToken } from "../telemetry/tokens";
+import { type Coverage, coverage, ingestTarget, Refused, telemetryRecovery, telemetryToken } from "../telemetry/tokens";
 
 type PostingDependencies = {
 	env: NodeJS.ProcessEnv;
@@ -212,7 +212,7 @@ async function drain(deps: PostingDependencies, target: Target, only?: { group: 
 async function deliver(
 	upload: ReviewUpload,
 	target: Target,
-	served: Set<string>,
+	served: Coverage,
 	deps: PostingDependencies,
 ): Promise<FindingOutcome[]> {
 	for (const run of upload.runs)

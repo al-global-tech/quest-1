@@ -221,8 +221,9 @@ continues with other repositories. When only some review outcomes are on rounds 
 such repositories, the 422 lists them as `{"error", "outcomes": [...]}`,
 and `quest records flush` posts the run again without them and drops them.
 The server keeps GitHub's answer for 15 minutes when the holder can push and one
-minute when not. When GitHub does not answer, both the list and a post get a
-503, which keeps records queued.
+minute when not. When GitHub does not answer, a post gets a 503, and the list
+adds `"incomplete": true`, never naming what is missing. Either keeps the
+records of those repositories queued and holds back no other's.
 
 A timer reads its own environment, so give it
 both variables too, or set neither anywhere and keep the server and token in

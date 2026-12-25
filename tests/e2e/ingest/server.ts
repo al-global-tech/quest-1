@@ -28,6 +28,9 @@ export const QUEST_ID = repositoryId("kixel-ai/quest");
 /** An admitted repository no token's holder can push to. */
 export const LOCKED = "kixel-ai/locked";
 
+/** An admitted repository GitHub never answers for. */
+export const DOWN = "kixel-ai/down";
+
 /** Serve the calling file's tests. Its fields are set once the file's `beforeAll` hooks have run. */
 export function ingestServer() {
 	let db: Connection;
@@ -38,7 +41,7 @@ export function ingestServer() {
 	beforeAll(async () => {
 		const clickhouse = await sharedClickHouse();
 		db = clickhouse.db;
-		await admit(db, "kixel-ai/quest", LOCKED);
+		await admit(db, "kixel-ai/quest", LOCKED, DOWN);
 		key = (await crypto.subtle.generateKey(
 			{ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
 			true,
@@ -66,7 +69,7 @@ export function ingestServer() {
 					),
 					canPush: async ({ installation, repository, sender }) => {
 						expect(installation).toBe(1);
-						if (sender === 3) throw new Error("GitHub unavailable");
+						if (sender === 3 || repository === repositoryId(DOWN)) throw new Error("GitHub unavailable");
 						return sender === 1 && repository !== repositoryId(LOCKED);
 					},
 					oidc: { verify: verifier({ fetch: github, now: () => NOW }), owners: owners("Kixel-AI") },

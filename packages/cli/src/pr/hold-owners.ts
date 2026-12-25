@@ -229,6 +229,8 @@ async function post(due: File[], target: Target, deps: OwnerDependencies): Promi
 	const served = await coverage(target, deps.fetch, TIMEOUT)();
 	const repositories = new Map<string, File[]>();
 	for (const file of due) {
+		// Unknown while GitHub cannot say, so it waits for a later pass.
+		if (!served.complete && !served.names.has(file.kept.repository)) continue;
 		if (!served.has(file.kept.repository)) {
 			settle(file, true);
 			continue;

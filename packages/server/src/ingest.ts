@@ -26,6 +26,7 @@ import { TASK_CACHE_EVENTS_PATH } from "@kixel-ai/quest-protocol/task-cache";
 import {
 	type Admitted,
 	type IngestConfig,
+	pushAccess,
 	refuse,
 	repositories,
 	Unconfirmed,
@@ -295,11 +296,17 @@ export async function handleIngest(
 		config = { ...config, db: budgeted(config.db) };
 		try {
 			if (path === REVIEW_DECISIONS) return await reviewDecisions(request, poster, config);
-			// A name left out is one senders drop records for, so an unanswered check fails the list rather than shorten it.
+			// Senders drop records for a name left out, so a list GitHub could not finish says so. They then keep those
+			// records, and one repository's outage holds back no other's.
 			const admitted = await repositories(config.db);
-			const pushable = await writable(poster, [...admitted.values()], config);
-			const names = [...admitted].filter(([, row]) => pushable.has(row.repository_id)).map(([name]) => name);
-			return json(200, { repositories: names }, { "Cache-Control": "no-store" });
+			const { allowed, failures } = await pushAccess(poster, [...admitted.values()], config);
+			for (const failure of failures) console.error("Cannot confirm the caller's push access", failure);
+			const names = [...admitted].filter(([, row]) => allowed.has(row.repository_id)).map(([name]) => name);
+			return json(
+				200,
+				{ repositories: names, ...(failures.length > 0 && { incomplete: true }) },
+				{ "Cache-Control": "no-store" },
+			);
 		} catch (error) {
 			return unavailable(path, error);
 		}

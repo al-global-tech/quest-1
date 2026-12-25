@@ -6,6 +6,7 @@ import { homedir, tmpdir } from "node:os";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
 import { git } from "../sys/git";
 import { privateDirectory } from "../sys/state-io";
+import { queryPath } from "../telemetry/query";
 import { brokerPath, ingestPath } from "../telemetry/tokens";
 import { ReviewerUnavailableError } from "./errors";
 
@@ -25,6 +26,7 @@ const LOGIN_PATHS = [
 	// Quest caches the read tokens its broker mints there.
 	"XDG_CACHE_HOME",
 	"GH_CONFIG_DIR",
+	"QUEST_GITHUB_APP_KEY",
 	"AWS_CONFIG_FILE",
 	"AWS_SHARED_CREDENTIALS_FILE",
 	"AZURE_CONFIG_DIR",
@@ -176,7 +178,7 @@ export function claudeSandbox({ root, readable, temporary, env, credentials, tru
 					...resolved([home, tmpdir(), "/tmp", env.TMPDIR, env.XDG_RUNTIME_DIR]),
 					...resolved(LOGIN_PATHS.map((name) => env[name])),
 					// Quest's own tokens, which a link may keep outside those directories.
-					...resolved([brokerPath(env), ingestPath(env)]),
+					...resolved([brokerPath(env), ingestPath(env), queryPath(env)]),
 					// Quest's own state, with the other reviewer's findings, which this one judges only once shown them.
 					...resolved([join(common, "quest")]),
 					...shell.map((dir) => `${dir}/-*/**`),

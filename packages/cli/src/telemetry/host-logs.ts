@@ -199,16 +199,16 @@ async function post(
 async function coveredRepositories(
 	deps: HostLogsDependencies,
 	target: { url: string; token: string },
-): Promise<Set<string> | null> {
+): Promise<ReadonlySet<string> | null> {
 	try {
-		return await coverage(target, deps.fetch)();
+		return (await coverage(target, deps.fetch)()).names;
 	} catch {
 		return null;
 	}
 }
 
 /** `upload` with each repository the ingest server does not cover, or every one when `covered` is unknown, nulled. */
-function coveredOnly(upload: HostMetricsUpload, covered: Set<string> | null): HostMetricsUpload {
+function coveredOnly(upload: HostMetricsUpload, covered: ReadonlySet<string> | null): HostMetricsUpload {
 	const name = (repository: string | null) =>
 		repository !== null && covered?.has(repository.toLowerCase()) ? repository : null;
 	return {
@@ -236,7 +236,7 @@ async function drainQueue(deps: HostLogsDependencies, target: { url: string; tok
 		.filter((name) => name.endsWith(".json"))
 		.sort();
 	// Read once a pass, as each upload posts, so a slug logged before its repository's coverage changed follows it.
-	let covered: Promise<Set<string> | null> | undefined;
+	let covered: Promise<ReadonlySet<string> | null> | undefined;
 	for (const name of names) {
 		const path = join(queue, name);
 		let upload: HostMetricsUpload;

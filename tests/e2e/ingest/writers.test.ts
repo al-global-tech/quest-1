@@ -7,7 +7,10 @@ import { join } from "node:path";
 import { flushHolds, recordHold } from "@kixel-ai/quest-cli/pr/hold-owners";
 import { flushReviews, queueMerge, queueReview } from "@kixel-ai/quest-cli/review/queue";
 import { INGEST, INGEST_REPOSITORIES } from "@kixel-ai/quest-protocol/ingest";
+import { exec } from "@kixel-ai/quest-server/shared/clickhouse";
+import { repositoryId } from "@kixel-ai/quest-server/test/seed";
 import {
+	DOWN,
 	ingestServer,
 	iso,
 	LOCKED,
@@ -104,12 +107,16 @@ test("outcomes on a repository their sender cannot push to are refused alone", a
 	expect((await post(INGEST.reviews.path, body([outcome]))).status).toBe(200);
 });
 
-test("the repository list names only those its caller can push to, and fails whole when GitHub cannot say", async () => {
+test("the repository list names only those its caller can push to, and says when GitHub could not finish it", async () => {
 	const list = (token: string) =>
 		fetch(server.origin + INGEST_REPOSITORIES, { headers: { Authorization: `Bearer ${token}` } });
-	expect(await (await list(TOKEN)).json()).toEqual({ repositories: [repository] });
+	// One repository GitHub cannot answer for hides no other, and is never named.
+	expect(await (await list(TOKEN)).json()).toEqual({ repositories: [repository], incomplete: true });
+	expect(await (await list(READER_TOKEN)).json()).toEqual({ repositories: [], incomplete: true });
+	await exec(server.db, `ALTER TABLE app_repositories DELETE WHERE repository_id = ${repositoryId(DOWN)}`, {
+		mutations_sync: "1",
+	});
 	expect(await (await list(READER_TOKEN)).json()).toEqual({ repositories: [] });
-	expect((await list(OUTAGE_TOKEN)).status).toBe(503);
 	expect((await list(QUERY_TOKEN)).status).toBe(401);
 });
 
@@ -195,7 +202,7 @@ test("a flush drops what a non-writer queued, and keeps it while GitHub cannot s
 					(path) => /(?:reviews|hold)/.test(path) && path.endsWith(".json"),
 				);
 				expect({ token, listed, left: left.length }).toEqual({ token, listed, left: kept ? 3 : 0 });
-				if (listed) expect(new Set(answered)).toEqual(new Set([kept ? 503 : 422]));
+				expect(new Set(answered)).toEqual(new Set([listed ? (kept ? 503 : 422) : 200]));
 			}
 	} finally {
 		rmSync(home, { recursive: true, force: true });
