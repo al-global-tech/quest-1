@@ -1395,9 +1395,9 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				for (const unit of units) running.set(unit, cancel);
 				const files = task.workspace === "js" ? testFiles(units, listed!) : null;
 				const quick = isLight(task) || (files !== null && files <= SMALL_SUITE);
-				const at = quick ? ready.findIndex((each) => !each.quick) : -1;
-				const batch = { units, cancel, weight: Math.max(1, files ?? COMMAND_CPUS), quick };
-				ready.splice(at < 0 ? ready.length : at, 0, batch);
+				ready.push({ units, cancel, weight: Math.max(1, files ?? COMMAND_CPUS), quick });
+				// Then the largest suites, which the run ends up waiting for.
+				ready.sort((a, b) => Number(b.quick) - Number(a.quick) || (a.quick ? 0 : b.weight - a.weight));
 			};
 			/** Have the next ready batch ask the host for room, unless one still does. */
 			const ask = () => {
@@ -1644,9 +1644,13 @@ function workerLimit(env: NodeJS.ProcessEnv): number {
 	return Number(given);
 }
 
-/** The workers `own` starts with, at least one: its part of `limit` by weight beside every batch in `active`. */
+/**
+ * The workers `own` starts with, from one to `limit`: its part by weight, beside every batch in `active`, of two workers
+ * per CPU, as the gate's slots allow, since tests also wait on I/O and the smaller batches soon leave theirs.
+ */
 export function workerShare(limit: number, own: { weight: number }, active: { weight: number }[]): number {
-	return Math.max(1, Math.floor((limit * own.weight) / active.reduce((sum, { weight }) => sum + weight, 0)));
+	const total = active.reduce((sum, { weight }) => sum + weight, 0);
+	return Math.min(limit, Math.max(1, Math.floor((2 * limit * own.weight) / total)));
 }
 
 /** What a task is cached and reported by: the task itself, or one crate or package of a workspace task. */

@@ -200,12 +200,13 @@ still selects every Nix task when the flake's inputs change.
 Each task runs as if through [`quest gate`](gate.md), inside `quest test`'s own process,
 so independent tasks start together and wait only for the host's room. A run
 asks for room for one task at a time: first `fast` tests and JS packages of at
-most 16 test files, then the rest as declared. A `fast` test reserves 1 GiB
+most 16 test files, which take seconds, then larger JS packages from the most test files
+down, then the rest as declared. A `fast` test reserves 1 GiB
 instead of a full command's memory, unless it is a Cargo workspace task or uses
 the `mbx` cache. "started" and a task's seconds count from its admission.
 
-Each task gets `QUEST_WORKERS`, its share of the host's CPUs beside the tasks
-running and ready as it starts, at least 1. JS packages share by their number of
+Each task gets `QUEST_WORKERS`, its share of two workers per CPU beside the tasks
+running and ready as it starts, from 1 to the CPU count. JS packages share by their number of
 test files, and any other task counts as four. Pass it to the test runner, such as
 `bun test --parallel=$QUEST_WORKERS`, so concurrent suites do not each start a
 worker per CPU. It never enters a digest. A caller's own `QUEST_WORKERS` replaces
