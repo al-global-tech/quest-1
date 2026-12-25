@@ -27,6 +27,3 @@ Implementation:
   - Keep `quest wait` returning `0` (or `3` on `WaitTimeout`) when local `logWait` persistence fails, warning on stderr instead of turning a completed wait into exit `1`.
   - Remove ad-hoc `.catch(() => 1)` overrides in `quest mv`, `quest rm` (`packages/cli/src/commands/quest.ts`), and `status` (`packages/cli/src/commands/pr.ts`), and throw `InputError`/`UsageError` (`2`) uniformly for bad inputs across `skill`, `treeHelpers.find`, `wait --since`, `gate`, `test`, `fmt`, and `cache push`, plus `Refusal` (`3`) for claimed-quest/milestone refusals so every command obeys `0 = ok`, `1 = failure`, `2 = usage/input`, `3 = refusal`.
 - **Skills, docs & tests**: update `packages/cli/assets/skills/{merge,iterate,run}.md`, `packages/cli/assets/AGENTS.md`, `docs/pull-requests.md`, and `docs/routing.md`; add tests in `packages/cli/test/` covering `quest next <pr>` (verifying `quest/*` PRs stay tracked with identical `quest`/`hosts`/`judge` to full `quest next`), `quest models --pr`, JSON array output on `status --json`, structured `--json` error envelopes + `quest schema error`, `settle()` `done`-callback error handling, `quest wait` log-write warning keeping exit `0`/`3`, and exit codes `2`/`3` across `mv`/`rm`/`status`/`skill`/`wait --since`/async `UsageError`.
-
-## Related
-
