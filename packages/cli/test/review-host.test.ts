@@ -4,7 +4,7 @@ import { afterEach, expect } from "bun:test";
 import { dirname, join } from "node:path";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { cachedReadiness, READINESS_TTL_MS } from "../src/review/host";
-import { fakes, only, type Setup, setup } from "./review-fakes";
+import { fakes, inProcess, only, type Setup, setup } from "./review-fakes";
 
 afterEach(() => {
 	unstubAllEnvs();
@@ -33,7 +33,7 @@ fakes("Codex is ready only once its sandbox starts a command and denies it a wri
 	let now = 0;
 	const codex = async () => {
 		now += READINESS_TTL_MS;
-		return (await cachedReadiness(process.env, now)).codex;
+		return (await cachedReadiness(process.env, { now, transport: inProcess })).codex;
 	};
 	expect(await codex()).toEqual({ state: "ready" });
 	// One start and one denied write, not a second pair of its own.
@@ -51,7 +51,7 @@ fakes("a probe reuses one readiness check for its environment until it ages out,
 	const env = { XDG_STATE_HOME: join(dirname(setup().repo), "state"), PATH: "/bin" };
 	const checks: string[] = [];
 	let failing = true;
-	const check: Parameters<typeof cachedReadiness>[2] = async (harness) => {
+	const check: NonNullable<Parameters<typeof cachedReadiness>[1]>["checked"] = async (harness) => {
 		checks.push(harness);
 		if (harness === "claude" && failing) throw new Error("disk full");
 		return harness === "codex" ? { harness, state: "unsupported", error: "no\n sandbox" } : { harness, state: "ready" };
@@ -60,7 +60,7 @@ fakes("a probe reuses one readiness check for its environment until it ages out,
 		claude: { state: "unavailable", error: "disk full" },
 		codex: { state: "unsupported", error: "no sandbox" },
 	};
-	const read = (over: NodeJS.ProcessEnv, now: number) => cachedReadiness({ ...env, ...over }, now, check);
+	const read = (over: NodeJS.ProcessEnv, now: number) => cachedReadiness({ ...env, ...over }, { now, checked: check });
 	expect(await read({}, 0)).toEqual(found);
 	// A failure may be over by the next probe, so it is not kept.
 	failing = false;
@@ -83,7 +83,7 @@ fakes("readiness tells a missing CLI from a logged-out one, with no model call",
 	// A gateway's credential stands in for a login, not for the CLI.
 	stubEnv("OPENAI_BASE_URL", "http://127.0.0.1:4000/v1");
 	stubEnv("CODEX_API_KEY", "gateway-key");
-	expect(await cachedReadiness(process.env, 0)).toEqual({
+	expect(await cachedReadiness(process.env, { now: 0, transport: inProcess })).toEqual({
 		claude: { state: "ready" },
 		codex: { state: "missing", error: expect.stringContaining("codex") },
 	});
@@ -92,7 +92,7 @@ fakes("readiness tells a missing CLI from a logged-out one, with no model call",
 	expect(fetched).toEqual([]);
 
 	stubEnv("FAKE_LOGGED_OUT", "1");
-	expect((await cachedReadiness(process.env, READINESS_TTL_MS)).claude).toEqual({
+	expect((await cachedReadiness(process.env, { now: READINESS_TTL_MS, transport: inProcess })).claude).toEqual({
 		state: "logged-out",
 		error: "claude is not logged in to its default profile (CLAUDE_CONFIG_DIR is unset); run `claude auth login`",
 	});

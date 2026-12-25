@@ -329,6 +329,7 @@ export async function runReviewEngine(
 		dir: dirname(prefix),
 		diffs: prefix,
 		env: deps.env,
+		transport: deps.transport,
 		queued,
 		fresh: options.fresh === true,
 		...(deps.checkpoints && { checkpoints: deps.checkpoints }),

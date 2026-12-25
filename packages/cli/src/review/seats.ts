@@ -20,6 +20,7 @@ import { covers, present, roundDiff } from "./history";
 import { changedPaths, instructionsPrompt } from "./instructions";
 import type { ReviewModel } from "./models";
 import { copyOf, remembered } from "./outcomes";
+import type { Transport } from "./process";
 import { laterPrompt } from "./prompt";
 import { type Fresh, freshRound, type Opening, type RetryBudget } from "./round";
 import { prepare, saveSchema } from "./runner";
@@ -282,6 +283,8 @@ interface Shared {
 	/** The branch's own prefix for its seats' diff directories, since other branches' reviews share `dir`. */
 	diffs: string;
 	env: NodeJS.ProcessEnv;
+	/** Runs the reviewers' CLIs, as child processes by default. */
+	transport?: Transport;
 	queued: (session: Spent) => void;
 	/** Whether `--new` asked for new sessions, whose rounds never stand for a resumed one's. */
 	fresh: boolean;
@@ -441,7 +444,7 @@ async function reviewWith(
 		return finished;
 	}
 
-	const cli = await prepare(harness, root, shared.env, shared.signal);
+	const cli = await prepare(harness, root, shared.env, shared);
 	await shared.ready();
 
 	const replySchema = schema(earlier.length, shared.contributor !== null);

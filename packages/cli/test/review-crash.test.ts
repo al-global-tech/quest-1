@@ -6,11 +6,10 @@ import { createReadStream, existsSync, mkdirSync, readdirSync, renameSync } from
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
-import { review } from "../src/review/review";
 import { sessionFile } from "../src/review/state";
 import { alive } from "../src/sys/program";
 import { acquire, unlock } from "../src/sys/state-io";
-import { fakes, git, quest, reviewed, type Setup, setup, write } from "./review-fakes";
+import { fakes, git, quest, review, reviewed, type Setup, setup, spawned, write } from "./review-fakes";
 import { onGitHub } from "./review-shared";
 
 const PASS = JSON.stringify({ score: 10, rationale: "Ready.", findings: [] });
@@ -38,7 +37,7 @@ function intercept(s: Setup, harness: "claude" | "codex", script: string): () =>
 fakes.each(["claude", "codex"] as const)(
 	"when %s fails after the other seat finished, only it runs again",
 	async (fails) => {
-		const s = setup();
+		const s = spawned(setup());
 		const writes = onGitHub(s.repo, [{ number: 11, body: "" }]);
 		stubEnv("FAKE_REPLY", PASS);
 		const other = fails === "claude" ? "codex" : "claude";
@@ -73,7 +72,7 @@ fakes.each(["claude", "codex"] as const)(
 );
 
 fakes("a seat stopped mid-turn by its sibling's failure keeps nothing, and both run again", async () => {
-	const s = setup();
+	const s = spawned(setup());
 	onGitHub(s.repo, [{ number: 11, body: "" }]);
 	stubEnv("FAKE_REPLY", PASS);
 	const fifo = join(s.bin, "..", "turn");
@@ -94,7 +93,7 @@ fakes("a seat stopped mid-turn by its sibling's failure keeps nothing, and both 
 });
 
 fakes("a checkpoint counts only for the head it read, and never under --new", async () => {
-	const s = setup();
+	const s = spawned(setup());
 	onGitHub(s.repo, [{ number: 11, body: "" }]);
 	stubEnv("FAKE_REPLY", PASS);
 	const fail = () =>
@@ -115,7 +114,7 @@ fakes("a checkpoint counts only for the head it read, and never under --new", as
 });
 
 fakes("reviews of one PR take turns, the later repeating the round it waited for", async () => {
-	const s = setup();
+	const s = spawned(setup());
 	const writes = onGitHub(s.repo, [{ number: 11, body: "" }]);
 	stubEnv("FAKE_REPLY", PASS);
 	const fifo = join(s.bin, "..", "held");
@@ -150,7 +149,7 @@ fakes("reviews of one PR take turns, the later repeating the round it waited for
 });
 
 fakes("a review refuses changes made while it waited its turn, before any reviewer runs", async () => {
-	const s = setup();
+	const s = spawned(setup());
 	onGitHub(s.repo, [{ number: 11, body: "" }]);
 	mkdirSync(store(s), { recursive: true });
 	const lock = `${sessionFile(join(s.repo, ".git"), "feature")}.lock`;
@@ -202,7 +201,7 @@ const worktrees = (repo: string) =>
 		.map((line) => line.slice("worktree ".length));
 
 fakes("SIGTERM stops the reviewer and removes the private checkout before the command exits", async () => {
-	const s = setup();
+	const s = spawned(setup());
 	const { cli, codex, exited } = await hanging(s);
 	const [dir] = worktrees(s.repo);
 	expect(existsSync(dir!)).toBe(true);
@@ -217,7 +216,7 @@ fakes("SIGTERM stops the reviewer and removes the private checkout before the co
 });
 
 fakes("a killed review's checkout, refs, and lock are reaped by the next one, and a live one's are not", async () => {
-	const s = setup();
+	const s = spawned(setup());
 	const { repo } = s;
 	const { cli, codex, exited } = await hanging(s);
 	cli.kill("SIGKILL");
@@ -276,7 +275,7 @@ fakes("a 403 without a content policy passes its model over, naming the refusal 
 });
 
 fakes("a turn that ends with no result quotes both ends of stderr, without credentials", async () => {
-	const s = setup();
+	const s = spawned(setup());
 	stubEnv("ANTHROPIC_AUTH_TOKEN", "gateway-credential");
 	stubEnv("ANTHROPIC_BASE_URL", "http://127.0.0.1:4000");
 	intercept(

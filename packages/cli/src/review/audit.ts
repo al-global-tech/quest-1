@@ -55,7 +55,7 @@ export interface AuditOptions {
  */
 export async function auditRange(
 	{ root: at, base: from, head: to, seat, signal }: AuditOptions,
-	{ env, queue, warn }: Pick<ReviewDependencies, "env" | "queue" | "warn">,
+	{ env, transport, queue, warn }: Pick<ReviewDependencies, "env" | "transport" | "queue" | "warn">,
 ): Promise<Audit> {
 	const checkout = git(at, ["rev-parse", "--show-toplevel"]);
 	requireAttrSource();
@@ -103,6 +103,7 @@ export async function auditRange(
 					dir: dirname(scratch.prefix),
 					diffs: scratch.prefix,
 					env: isolated,
+					transport,
 					queued: (spent) => queue({ ...spent, branch: head, cwd: checkout }),
 					fresh: true,
 				},

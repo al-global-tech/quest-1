@@ -15,6 +15,7 @@ import type { recorded } from "../telemetry/models-record";
 import type { Skip } from "./errors";
 import { REVIEW_HARNESSES, type ReviewHarness } from "./harness";
 import type { Copy } from "./outcomes";
+import type { Transport } from "./process";
 import type { State } from "./state";
 
 export const SEVERITIES = ["high", "medium", "low"] as const;
@@ -208,6 +209,8 @@ export interface ReviewFloor {
 
 export interface ReviewDependencies {
 	env: NodeJS.ProcessEnv;
+	/** Runs the reviewers' CLIs, as child processes by default. */
+	transport?: Transport;
 	/**
 	 * The `## Models` record of the open PR from `branch` into `base`, or null when it has none; without
 	 * it, only the options pick the reviewer.
@@ -299,7 +302,8 @@ export type Unneeded = Infer<typeof unneeded>;
 /** What a run of `quest review` gives: each reviewer's round, every tally on the branch, and the state to save. */
 export type ReviewResult = Readonly<ReviewFields>;
 
-interface ReviewFields {
+/** What {@link ReviewResult} makes read-only. */
+export interface ReviewFields {
 	/** The level requires a seat absent from this run. */
 	partial?: true;
 	/** The seat that did not run since its own last round still covers the change's files. */

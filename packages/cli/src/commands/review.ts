@@ -261,6 +261,7 @@ async function runReview(cli: Cli, options: RunOptions, signal: AbortSignal): Pr
 			{ ...options, selected, root: root(), own, signal },
 			{
 				env: process.env,
+				transport: out.transport,
 				warn,
 				models: (dir, base, branch) => pullModels(dir, base, branch, github),
 				floor: async (pull) => postedFloor(await reviewedPull(pull, { env: process.env, fetch, warn })),
@@ -478,7 +479,7 @@ export function registerReview(cli: Cli): void {
 				try {
 					const found = await auditRange(
 						{ ...range, root: root(), signal },
-						{ env: process.env, queue: sessions.add, warn },
+						{ env: process.env, transport: cli.out.transport, queue: sessions.add, warn },
 					);
 					if (json) printJson(audit, found);
 					else for (const line of auditLines(found)) print(line);

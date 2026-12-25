@@ -9,7 +9,7 @@ import { logDirectory } from "../pr/waits";
 import { save } from "../sys/state-io";
 import { ReviewerUnavailableError, ReviewLimitError } from "./errors";
 import { REVIEW_HARNESSES, type ReviewHarness } from "./harness";
-import { workspace } from "./process";
+import { type Transport, workspace } from "./process";
 import { prepare } from "./runner";
 
 const harness = s.enum(REVIEW_HARNESSES);
@@ -53,11 +53,15 @@ function unavailable(error: ReviewerUnavailableError): Unavailable {
  * Whether `harness` can run here, prepared as a round prepares it, with no model call: its CLI is installed, logged in,
  * and confinable, which for Codex means its sandbox starts a command and denies it a write.
  */
-async function check(harness: ReviewHarness, env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<Readiness> {
+async function check(
+	harness: ReviewHarness,
+	env: NodeJS.ProcessEnv,
+	options: { signal?: AbortSignal; transport?: Transport } = {},
+): Promise<Readiness> {
 	let dir: string | undefined;
 	try {
 		dir = workspace({}, env, harness);
-		await prepare(harness, dir, env, signal);
+		await prepare(harness, dir, env, options);
 		return { harness, state: "ready" };
 	} catch (error) {
 		if (error instanceof ReviewerUnavailableError) return unavailable(error);
@@ -92,14 +96,20 @@ export const reviewerReadiness = s.record(
 );
 type ReviewerReadiness = Infer<typeof reviewerReadiness>;
 
+/** What a test puts in place of the clock, the check, or the CLIs it runs. */
+interface ReadinessOptions {
+	now?: number;
+	checked?: typeof check;
+	transport?: Transport;
+}
+
 /**
  * Each harness's {@link check} for a probe, which it never fails or holds up: one check serves this environment for
  * {@link READINESS_TTL_MS}, and a check that fails or stalls reads as `unavailable` and is not kept.
  */
 export async function cachedReadiness(
 	env: NodeJS.ProcessEnv,
-	now = Date.now(),
-	checked: typeof check = check,
+	{ now = Date.now(), checked = check, transport }: ReadinessOptions = {},
 ): Promise<ReviewerReadiness> {
 	const directory = logDirectory("readiness", env);
 	const key = createHash("sha256")
@@ -119,7 +129,7 @@ export async function cachedReadiness(
 		REVIEW_HARNESSES.map(async (harness) => {
 			const signal = AbortSignal.timeout(CHECK_TIMEOUT_MS);
 			try {
-				const result = await checked(harness, env, signal);
+				const result = await checked(harness, env, { signal, transport });
 				const error = result.state === "ready" ? {} : { error: result.error.replace(/\s+/g, " ").trim() };
 				return [harness, { state: result.state, ...error }] as const;
 			} catch (error) {
