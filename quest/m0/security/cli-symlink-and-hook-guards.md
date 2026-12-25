@@ -4,13 +4,13 @@
 
 Ensure local quest-tree scanning and rewriting (`quest check`, `quest check --fix`, `quest mv`, `quest rm`) match committed-tree semantics by ignoring symlinks under `quest/` and verifying regular files inside the repository root before writing, and extend `quest hook` (`PreToolUse`) to inspect `git -C`, `cd`, and `quest --root` target directories when `cwd` is outside a Quest repository — with zero extra syscalls or `git` subprocesses on the `PreToolUse` hot path.
 
-Non-goals: building a full POSIX shell interpreter in `simpleCommands`, changing the settled `quest review accept --user-asked` contract in [review-subcommands-and-engine-split](/quest/m1/cli-redesign/review-subcommands-and-engine-split.md) (or breaking remote `/quest-back` acceptance flows), or changing `QUEST_USER_ASKED=1` for local hook guardrails (GitHub branch protection, sandbox confinement, and `quest-land` remain the hard enforcement boundaries).
+Non-goals: building a full POSIX shell interpreter in `simpleCommands`, changing the settled `quest review accept --user-asked` contract (or breaking remote `/quest-back` acceptance flows), or changing `QUEST_USER_ASKED=1` for local hook guardrails (GitHub branch protection, sandbox confinement, and `quest-land` remain the hard enforcement boundaries).
 
 ## Plan
 
 Culprit: [#2395](https://github.com/kixel-ai/quest/pull/2395) (`collect()` in `packages/cli/src/quest/tree.ts` accepting non-regular entries beside regular files while `fixQuests()` writes through `join(root, path)`).
 
-Decided 2026-12-25 (maintainer, `/quest-plan`, narrowed after review): ✅ enforce regular-file checks in `collect()` and `fixQuests()`/`move()`/`rm()`, inspect `git -C`/`cd`/`quest --root` targets in `PreToolUse` when `cwd` is outside a Quest repository, and keep the settled `quest review accept --user-asked` contract in `m1` plus remote `/quest-back` dispatch intact (rejected: requiring local TTY + writer PR comment on `--accept`, which breaks remote `/quest-back` and conflicts with [PR #2628](https://github.com/kixel-ai/quest/pull/2628) without holding against a host-privileged session; dropping `quest review accept` completely).
+Decided 2026-12-25 (maintainer, `/quest-plan`, narrowed after review): ✅ enforce regular-file checks in `collect()` and `fixQuests()`/`move()`/`rm()`, inspect `git -C`/`cd`/`quest --root` targets in `PreToolUse` when `cwd` is outside a Quest repository, and keep the settled `quest review accept --user-asked` contract plus remote `/quest-back` dispatch intact (rejected: requiring local TTY + writer PR comment on `--accept`, which breaks remote `/quest-back` and conflicts with [PR #2628](https://github.com/kixel-ai/quest/pull/2628) without holding against a host-privileged session; dropping `quest review accept` completely).
 
 Performance constraint:
 - `collect()` already calls `readdirSync(..., { withFileTypes: true })`; checking `entry.isFile()` reads `d_type` with **zero extra syscalls**. Call `lstatSync(file).isFile()` and realpath containment checks only on the small set of files being written in `fixQuests()` / `move()` / `rm()`.
@@ -29,5 +29,4 @@ Implementation:
 
 ## Related
 
-- [Split quest review subcommands, fix exit codes, and decouple engine from recorder](/quest/m1/cli-redesign/review-subcommands-and-engine-split.md) - retains the settled `quest review accept --user-asked` contract
 - [Extract quest admit and split wait, setup, and hook into clean subcommands](/quest/m1/cli-redesign/subcommand-cleanup-admit-wait-setup-hook.md) - touches `packages/cli/src/quest/hooks/`

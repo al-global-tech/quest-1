@@ -178,7 +178,7 @@ function reviewerLines(round: Reported, ran: string[] = [], before = 0): string[
 	if (round.notes.length > 0) lines.push("", `notes ${round.notes.length}`);
 	for (const note of round.notes) lines.push("", `- ${located(note)} ${note.title}`, ...indented(note.body));
 	const settled = round.earlier?.findings ?? [];
-	if (settled.length > 0) lines.push("", `earlier ${settled.length} ${round.earlier!.head}`);
+	if (settled.length > 0) lines.push("", `earlier ${settled.length} ${round.earlier!.head ?? "from another host"}`);
 	for (const finding of settled) {
 		lines.push(
 			"",

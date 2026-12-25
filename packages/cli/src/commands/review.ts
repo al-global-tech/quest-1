@@ -39,7 +39,6 @@ import {
 } from "../review/record";
 import { auditLines, conclusion, disposition, roundLines } from "../review/report";
 import { review } from "../review/review";
-import { postedFloor } from "../review/size";
 import { flagged, round, type Started, tally, unneeded } from "../review/types";
 import { cancelled, interrupts, requested } from "../sys/interrupt";
 import { reviewedPull } from "../telemetry/pr-state";
@@ -264,7 +263,7 @@ async function runReview(cli: Cli, options: RunOptions, signal: AbortSignal): Pr
 				transport: out.transport,
 				warn,
 				models: (dir, base, branch) => pullModels(dir, base, branch, github),
-				floor: async (pull) => postedFloor(await reviewedPull(pull, { env: process.env, fetch, warn })),
+				progress: (pull) => reviewedPull(pull, { env: process.env, fetch, warn }),
 				// Check where the review can be recorded before a reviewer spends a round.
 				posting: own ? undefined : (dir, base, branch, baseSha) => requirePosting(dir, base, branch, baseSha, github),
 				// Keep checkout-only runs possible without a forge login.
