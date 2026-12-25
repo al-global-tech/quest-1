@@ -203,6 +203,9 @@ export class GitHubDeadline extends Error {
  */
 export class GitHubOutage extends Error {}
 
+/** A PR changed between the requests of one read, so what they returned does not belong together; reading again may work. */
+export class ChangedWhileReading extends Error {}
+
 /** GitHub refused a request for a rate limit that the client did not wait out. */
 export class GitHubRateLimitError extends GitHubOutage {
 	constructor(

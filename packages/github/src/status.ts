@@ -18,6 +18,7 @@ import { appOf, contextOutcome } from "./checks";
 import {
 	actor,
 	array,
+	ChangedWhileReading,
 	currentChecks,
 	type GitHubReadDependencies,
 	GitHubReader,
@@ -186,9 +187,10 @@ export async function pullRequestStatus(
 		const current = object(pull);
 		if (first === undefined) first = current;
 		else if (current.headRefOid !== first.headRefOid)
-			throw new Error("the PR head changed while reading its pages; rerun quest status");
+			throw new ChangedWhileReading("the PR head changed while reading its pages; rerun quest status");
 		const commit = object(object(array(object(current.commits).nodes)[0]).commit);
-		if (commit.oid !== current.headRefOid) throw new Error("the PR head changed during the query; rerun quest status");
+		if (commit.oid !== current.headRefOid)
+			throw new ChangedWhileReading("the PR head changed during the query; rerun quest status");
 		rollup = commit.statusCheckRollup === null ? null : object(commit.statusCheckRollup);
 		if (cursors.checks !== undefined) {
 			if (rollup === null) cursors.checks = undefined;
@@ -206,7 +208,7 @@ export async function pullRequestStatus(
 	const fresh = known.snapshot !== undefined && known.snapshot.head === first!.headRefOid;
 	const ownership = await readHoldStatus(pr, deps, fresh ? known.snapshot : undefined);
 	if (ownership.head !== first!.headRefOid)
-		throw new Error("the PR head changed while reading its holds; rerun quest status");
+		throw new ChangedWhileReading("the PR head changed while reading its holds; rerun quest status");
 	const head = string(first!.headRefOid);
 	const { checks: current } = await currentChecks(github, pr, head, contexts);
 	// Only an open PR can still merge, and a closed one's base may be gone.
@@ -264,7 +266,7 @@ export async function pullRequestStatus(
 			? known.signals
 			: (await readSignals(github, pr, [pr.number], undefined, { unreadable: "contributor" })).get(pr.number)!;
 	if (signaled.head !== first!.headRefOid)
-		throw new Error("the PR head changed while reading its signals; rerun quest status");
+		throw new ChangedWhileReading("the PR head changed while reading its signals; rerun quest status");
 	status.signals = signaled.signals;
 	// An optional reviewer's findings are suggestions, so only a reviewer the base requires stops iteration.
 	if (status.checkpoints.length > 0) {

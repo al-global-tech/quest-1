@@ -3,6 +3,7 @@
 
 import { InputError, Refusal } from "@kixel-ai/quest-core/forge";
 import {
+	ChangedWhileReading,
 	type CredentialSource,
 	GitHubGraphQLError,
 	GitHubHttpError,
@@ -67,6 +68,13 @@ function upstreamFailure(error: unknown): Omit<Failure, "message"> | null {
 		};
 	if (error instanceof GitHubOutage || (error instanceof GitHubGraphQLError && error.outage))
 		return { code: "github_unavailable", category: "outage", retryable: true, recovery: "Run the command again." };
+	if (error instanceof ChangedWhileReading)
+		return {
+			code: "changed_while_reading",
+			category: "failure",
+			retryable: true,
+			recovery: "Run the command again.",
+		};
 	if (error instanceof GitHubHttpError) return refused(error.status, error.source);
 	if (error instanceof GitHubGraphQLError) {
 		if (error.types.some((type) => type === "FORBIDDEN" || type === "INSUFFICIENT_SCOPES"))

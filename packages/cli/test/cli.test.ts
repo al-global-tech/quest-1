@@ -5,7 +5,13 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse } from "@kixel-ai/quest-core/doc";
 import { InputError, Refusal } from "@kixel-ai/quest-core/forge";
-import { GitHubGraphQLError, GitHubHttpError, GitHubOutage, GitHubRateLimitError } from "@kixel-ai/quest-github/client";
+import {
+	ChangedWhileReading,
+	GitHubGraphQLError,
+	GitHubHttpError,
+	GitHubOutage,
+	GitHubRateLimitError,
+} from "@kixel-ai/quest-github/client";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
 import { createCli, UsageError } from "../src/commands/cli";
 import { describeFailure, errorOutput } from "../src/commands/failure";
@@ -443,6 +449,7 @@ test("each kind of error leaves its exit code and names what a caller does about
 		[new CredentialError("x"), 1, { category: "auth", code: "no_credential" }],
 		[new GitHubRateLimitError("x", "primary", 90), 1, { category: "outage", retryable: true, retryAfterSeconds: 90 }],
 		[new GitHubOutage("x"), 1, { category: "outage", retryable: true }],
+		[new ChangedWhileReading("x"), 1, { category: "failure", code: "changed_while_reading", retryable: true }],
 		[new GitHubHttpError(401, "x", source), 1, { category: "auth", credentialSource: source }],
 		[new GitHubHttpError(404, "x", source), 1, { code: "github_not_found", credentialSource: source }],
 		[new GitHubHttpError(422, "x", source), 1, { code: "github_refused", category: "failure" }],
