@@ -126,7 +126,7 @@ export class GitHubWrites {
 	pick(
 		pull: PullRequest,
 		{ head, method, direct }: Pick,
-		options: Omit<LandRequest, "sha" | "method" | "direct" | "check"> = {},
+		options: Partial<Omit<LandRequest, "sha" | "method" | "direct" | "check">> = {},
 	): Promise<LandingReceipt> {
 		return land(pull, { sha: head, method: method ?? undefined, direct, check: this.check, ...options }, this.deps);
 	}

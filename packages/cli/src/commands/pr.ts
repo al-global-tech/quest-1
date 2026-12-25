@@ -453,7 +453,9 @@ function registerLand(cli: Cli, pr: Command): void {
 		.option("--rebase", "Rebase and merge")
 		.option(
 			"--auto",
-			"Record a coordinator auto-merge pick (default: manual). Refuses a PR labeled quest:awaiting-pick or with a ## Waiting section",
+			"Record a coordinator auto-merge pick (default: manual). Refuses a PR labeled quest:awaiting-pick, with a " +
+				"## Waiting section, or whose review flagged decisions no Maintainer: entry in ## Decisions settles, " +
+				"unless it only parks a quest",
 		)
 		.option("--direct", "Merge at once when repository auto-merge is disabled; wait for checks to pass first")
 		.action(
@@ -485,7 +487,8 @@ function registerLand(cli: Cli, pr: Command): void {
 							{ head: sha, method, direct: options.direct ?? false },
 							{
 								picked: recordPick(cli, pull, options.auto ? "auto_merge" : "manual"),
-								unpicked: options.auto,
+								auto: options.auto,
+								prefix: treePrefix(root()),
 								token,
 								released: () => forget(cli, record, token!),
 							},

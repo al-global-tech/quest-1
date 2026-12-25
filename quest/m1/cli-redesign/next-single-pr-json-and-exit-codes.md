@@ -30,4 +30,3 @@ Implementation:
 
 ## Related
 
-- [Unify PR landability evaluation into one pure policy in core](/quest/m1/cli-redesign/pr-policy-evaluator.md) - powers `quest next` classification
