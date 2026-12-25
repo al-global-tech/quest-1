@@ -371,6 +371,9 @@ function readDarwinMemory(): number {
 /** The memory one command, or one agent's work, needs free before it starts. */
 export const commandMemory = (total: number) => Math.min(COMMAND_MEMORY, total / 4);
 
+/** The share of its memory still kept for work admitted at `since`: all of it then, shrinking linearly to none `span` ms later. */
+export const reserved = (since: number, now: number, span: number) => Math.max(0, 1 - Math.abs(now - since) / span);
+
 /** Why a gate still waits, and its place. */
 export interface Wait {
 	reason: WaitReason;
@@ -397,14 +400,11 @@ export function blocked(host: Host, tickets: Ticket[], own: number, now: number,
 	if (!host.idleFloor && alone) return undefined;
 	const { total, available } = host.memory();
 	// The memory callers ahead are about to take, and what commands admitted lately may have yet to use, less as they age.
-	const reserved = ({ memory = Infinity }: Partial<Ticket> = {}) => Math.min(commandMemory(total), memory);
+	const memory = (ticket?: Ticket) => Math.min(commandMemory(total), ticket?.memory ?? Infinity);
 	const needed =
-		reserved(tickets.find(({ number }) => number === own)) +
-		ahead.reduce((sum, ticket) => sum + reserved(ticket), 0) +
-		running.reduce(
-			(sum, ticket) => sum + reserved(ticket) * Math.max(0, 1 - Math.abs(now - ticket.admitted!) / RAMP_MS),
-			0,
-		);
+		memory(tickets.find(({ number }) => number === own)) +
+		ahead.reduce((sum, ticket) => sum + memory(ticket), 0) +
+		running.reduce((sum, ticket) => sum + memory(ticket) * reserved(ticket.admitted!, now, RAMP_MS), 0);
 	if (available < needed) return wait("memory");
 	if (priority || alone) return undefined;
 	const pressure = host.pressure();

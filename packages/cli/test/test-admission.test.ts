@@ -9,16 +9,23 @@ import { delimiter, dirname, join } from "node:path";
 import { COMMAND_MEMORY, LIGHT_MEMORY, Line, thisHost } from "../src/ci/gate";
 import { inDevShell, nativeOs, test as questTest, type TestOptions, workerShare } from "../src/ci/test";
 import { initRepository, tempDir } from "./fixture";
+import { STALLED } from "./gate-shared";
 import { jsFiles } from "./js-fixture";
 
 // The tasks and the stub Nix are shell scripts.
 const posix = process.platform !== "win32";
 
-const { memory, pressure } = thisHost;
+// A host with room for every task here, whatever runs the tests.
+const real = Object.getOwnPropertyDescriptors(thisHost);
 beforeEach(() => {
-	thisHost.pressure = () => null;
+	const memory = () => ({ total: Infinity, available: Infinity });
+	Object.defineProperties(thisHost, {
+		slots: { value: 8, configurable: true },
+		memory: { value: memory, writable: true, configurable: true },
+		pressure: { value: () => null, writable: true, configurable: true },
+	});
 });
-afterEach(() => Object.assign(thisHost, { memory, pressure }));
+afterEach(() => void Object.defineProperties(thisHost, real));
 
 function write(dir: string, files: Record<string, string>): void {
 	for (const [path, text] of Object.entries(files)) {
@@ -99,6 +106,21 @@ test.if(posix)("a run holds one waiting ticket at a time, however many tasks are
 	expect(out.started).toEqual(names);
 	expect(new Set(waiting)).toEqual(new Set([1]));
 	expect(line.tickets()).toEqual([]);
+});
+
+test.if(posix)("a saturated host runs one of the run's tasks at a time", async () => {
+	const dir = repository({
+		"quest.toml": task("a", "while ! [ -e out/held ]; do sleep 0.01; done") + task("b", "echo b"),
+	});
+	// Read only for a task beside another, so the first runs until the second was held.
+	thisHost.pressure = () => {
+		write(dir, { "out/held": "" });
+		return STALLED;
+	};
+	const out = await run(dir);
+	expect(out.code, out.stderr).toBe(0);
+	expect(out.stderr).toContain("b | quest gate: waiting for CPU pressure to ease (0 waiting ahead, 1 running)\n");
+	expect(out.stderr.indexOf("quest: b started")).toBeGreaterThan(out.stderr.indexOf("quest: a passed"));
 });
 
 test.if(posix)("fast checks reserve little, so they run together, ahead of the builds", async () => {
