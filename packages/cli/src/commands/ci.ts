@@ -1,9 +1,10 @@
-// `quest gate`, `quest test`, and the other commands CI and local checks run.
+// `quest gate`, `quest admit`, `quest test`, and the other commands CI and local checks run.
 
 import { setTimeout as sleep } from "node:timers/promises";
 import {
 	CI_STATUSES,
 	type CiStatus,
+	GATE_OPTIONS,
 	gateBoundary,
 	HOST,
 	type Host,
@@ -28,20 +29,22 @@ import { INGEST_TOKEN } from "../telemetry/tokens";
 import { gateTimeout, nonEmpty, positiveInteger } from "./arguments";
 import { type Cli, DOCS, UsageError } from "./cli";
 
+/** How each of `quest gate`'s options reads its value. */
+const GATE_PARSERS: Record<keyof typeof GATE_OPTIONS, (value: string) => unknown> = { timeout: gateTimeout };
+
 /** Register `quest gate`. */
 export function registerGate(cli: Cli): void {
 	const { argv, outcome, print, program, settle, warn } = cli;
-	program
+	const registered = program
 		.command("gate")
-		.summary("Run a CPU-heavy command or admit an agent")
+		.summary("Run a CPU-heavy command once this host has room")
 		.description(
 			"Run a CPU-heavy command once this host has a free slot and enough available memory, passing through " +
 				"its streams and exit status, then stop everything it left running. The host's CPUs and memory set " +
 				"the slots and the memory floor, with nothing to configure. Gate by CPU, not run time: leave model " +
 				"calls such as quest review, servers, and formatters out. A nested gate runs at once.\n\n" +
-				"`quest gate admit` waits for room to dispatch one subagent; --try exits 3 when busy instead, and " +
-				"--probe prints host capacity and reviewer readiness as JSON without reserving. `quest gate status` " +
-				"is `quest gate admit --probe`. `quest gate -- <command>` runs an executable named admit or status.\n\n" +
+				"`quest gate status` prints what `quest admit --probe` does. `quest gate -- status` runs an " +
+				"executable named status.\n\n" +
 				"Over SSH, gate the remote command last on its own non-pty connection: `ssh -S none host 'cd <dir> " +
 				"&& exec quest gate <command>'`, without exec in cmd.exe or PowerShell.\n\n" +
 				"QUEST_GATE_PRIORITY=1 puts a check that lands PRs past the queue, waiting only for memory.\n\n" +
@@ -49,47 +52,60 @@ export function registerGate(cli: Cli): void {
 				"cancelled.\n\n" +
 				`${DOCS}/gate.md`,
 		)
-		.option(
-			"--timeout <duration>",
-			"Time from admission, such as 90m, 2h, or 250ms (default: 55m; none for a nested gate)",
-			gateTimeout,
-		)
-		.option("--try", "With admit, exit 3 when busy instead of waiting")
-		.addOption(new Option("--probe", "With admit, print capacity JSON without reserving").conflicts("try"))
-		.argument("<command>", "Executable to run, admit to wait for room for a subagent, or status")
+		.argument("<command>", "Executable to run, or status")
 		.argument("[args...]", "Arguments forwarded verbatim")
-		.action((command: string, args: string[], options: { timeout?: number; try?: boolean; probe?: boolean }) => {
+		.action((command: string, args: string[], options: { timeout?: number }) => {
 			if (gateBoundary(questCommand(argv), 1) === null) {
-				const status = command === "status";
-				if (status && (args.length || Object.keys(options).length))
-					throw new UsageError("gate status takes no arguments; it prints what gate admit --probe does");
-				if (args.length || options.timeout !== undefined)
-					throw new UsageError("gate admit accepts only --try or --probe");
-				if (status || options.probe) {
-					settle(hostProbe(process.env), (probe) => print(JSON.stringify(probe)));
-					return;
-				}
-				const deps = processAdmission(process.env, warn);
-				const cancel = interrupts();
-				outcome.pending = admission
-					.admit(deps, cancel.signal, { tryOnly: options.try })
-					.then(
-						(admitted) => (admitted ? 0 : 3),
-						(error: unknown) => {
-							if (cancel.signal.aborted) return cancelled(cancel.signal);
-							warn(error instanceof Error ? error.message : String(error));
-							return 1;
-						},
-					)
-					.finally(cancel.close);
+				if (args.length || Object.keys(options).length)
+					throw new UsageError("gate status takes no arguments; it prints what quest admit --probe does");
+				settle(hostProbe(process.env), (probe) => print(JSON.stringify(probe)));
 				return;
 			}
-			if (options.probe) throw new UsageError("--probe requires gate admit");
-			if (options.try) throw new UsageError("--try requires gate admit");
 			outcome.pending = gate([command, ...args], options).catch((error: unknown) => {
 				warn(error instanceof Error ? error.message : String(error));
 				return 1;
 			});
+		});
+	for (const [name, { value, description }] of Object.entries(GATE_OPTIONS))
+		registered.option(`--${name} <${value}>`, description, GATE_PARSERS[name as keyof typeof GATE_OPTIONS]);
+}
+
+/** Register `quest admit`. */
+export function registerAdmit(cli: Cli): void {
+	const { outcome, print, program, settle, warn } = cli;
+	program
+		.command("admit")
+		.summary("Wait for room on this host to dispatch one subagent")
+		.description(
+			"Wait until this host has a free gate slot and enough available memory for one more agent, then claim " +
+				"that room for 5 minutes, about as long as an agent takes to start its first build. Each success " +
+				"admits one dispatch. Waits without a deadline, naming on stderr what holds it.\n\n" +
+				"--probe claims nothing and always exits 0 with a JSON snapshot of the host's platform, capacity, " +
+				"provider quota, and reviewer readiness, whose ready and reason say whether an agent fits.\n\n" +
+				"Exits 0 once admitted, 3 when --try finds the host busy, 2 for invalid arguments, 128 plus the " +
+				"signal's number once cancelled, and 1 for other failures.\n\n" +
+				`${DOCS}/gate.md#admit-agents`,
+		)
+		.option("--try", "Exit 3 when busy instead of waiting")
+		.addOption(new Option("--probe", "Print host capacity as JSON without claiming room").conflicts("try"))
+		.action((options: { try?: boolean; probe?: boolean }) => {
+			if (options.probe) {
+				settle(hostProbe(process.env), (probe) => print(JSON.stringify(probe)));
+				return;
+			}
+			const deps = processAdmission(process.env, warn);
+			const cancel = interrupts();
+			outcome.pending = admission
+				.admit(deps, cancel.signal, { tryOnly: options.try })
+				.then(
+					(admitted) => (admitted ? 0 : 3),
+					(error: unknown) => {
+						if (cancel.signal.aborted) return cancelled(cancel.signal);
+						warn(error instanceof Error ? error.message : String(error));
+						return 1;
+					},
+				)
+				.finally(cancel.close);
 		});
 }
 

@@ -225,7 +225,7 @@ test("yolo takes hosts from quest next, reserves only at dispatch, and pastes th
 	for (const field of ["fleet.ranked", "fleet.excluded", "routeCommand", "models[entry]", "error"])
 		expect(body).toContain(field);
 	expect(body).toMatch(
-		/gate admit --try` there even when `ready` is false; dispatch only on admit, else start a waiter/,
+		/quest admit --try` there even when `ready` is false; dispatch only on admit, else start a waiter/,
 	);
 	expect(body).toContain("`quest models <size> --route`, adding its `--role`");
 	expect(body).toContain("1 active");
@@ -233,18 +233,18 @@ test("yolo takes hosts from quest next, reserves only at dispatch, and pastes th
 	expect(body).not.toMatch(/--probe|runningCpu|headroom|remainingPercent/);
 });
 
-test("coordinators wait on queued PRs with quest wait --land before exiting", () => {
+test("coordinators wait on queued PRs with quest wait land before exiting", () => {
 	for (const name of ["run", "finish", "import", "back"]) {
-		expect(skill(name)!.body).toContain("quest wait --land");
+		expect(skill(name)!.body).toContain("quest wait land");
 	}
 	expect(skill("finish")!.body).not.toContain("never the merge queue");
 });
 
-test("loops mark held decisions with quest wait --decisions and clear it on afk", () => {
+test("loops mark held decisions with quest wait decisions and clear it on afk", () => {
 	expect(guideSections(["Questions"])).toMatch(
-		/t3_background_wait.*quest wait --decisions.*needsUserAction: true.*waiting: false/,
+		/t3_background_wait.*quest wait decisions.*needsUserAction: true.*waiting: false/,
 	);
-	expect(skill("afk")!.body).toMatch(/Clear any running `quest wait --decisions`/);
+	expect(skill("afk")!.body).toMatch(/Clear any running `quest wait decisions`/);
 });
 
 test("the maintainer settles PR decisions, and no shipped text names the retired advisor", () => {

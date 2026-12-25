@@ -6,7 +6,7 @@ import type { ProviderQuotaMap } from "../telemetry/provider-quota";
 import { probe, processAdmission } from "./admission";
 import { nativeOs } from "./test";
 
-/** What `quest gate admit --probe` prints. */
+/** What `quest admit --probe` prints. */
 export type HostProbe = ReturnType<typeof probe> & {
 	os: Os;
 	arch: Arch | (string & {});

@@ -51,7 +51,7 @@ type SessionInterval = Infer<typeof interval>;
 const sessionWait = s.object({
 	kind: s.enum(WAIT_KINDS),
 	...interval.shape,
-	/** For a `pull` or `merge-queue` wait, the first activity `quest wait` printed, as `checks:passed`; null on timeout. */
+	/** For a `pull` or `merge-queue` wait, the first activity `quest wait pr` printed, as `checks:passed`; null on timeout. */
 	until: s.nullable(s.text),
 });
 

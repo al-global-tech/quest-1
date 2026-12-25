@@ -4,7 +4,15 @@ import { InputError } from "@kixel-ai/quest-core";
 import { CommanderError } from "commander";
 import { registerContext, registerGuide, registerHook, registerSkill } from "./commands/agent";
 import { argumentBoundary } from "./commands/arguments";
-import { registerCache, registerChanged, registerCi, registerFmt, registerGate, registerTest } from "./commands/ci";
+import {
+	registerAdmit,
+	registerCache,
+	registerChanged,
+	registerCi,
+	registerFmt,
+	registerGate,
+	registerTest,
+} from "./commands/ci";
 import { type Cli, createCli, type Output, UsageError } from "./commands/cli";
 import { registerInit, registerSetup, registerUninstall, registerUpgrade } from "./commands/install";
 import {
@@ -35,6 +43,7 @@ import { heal } from "./quest/setup";
 /** Every command, in the order help lists them. */
 export const COMMANDS: ((cli: Cli) => void)[] = [
 	registerGate,
+	registerAdmit,
 	registerTest,
 	registerChanged,
 	registerFmt,
@@ -81,9 +90,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 
 	// Fresh clones and worktrees get the merge driver from whichever command runs first.
 	program.hook("preAction", (_program, action) => {
+		let command = action;
+		while (command.parent && command.parent !== program) command = command.parent;
 		// `setup` and `hook` act on the user's settings, and every session waits on `hook`.
-		if (action.parent !== program || !["init", "uninstall", "setup", "hook", "upgrade"].includes(action.name()))
-			heal(root());
+		if (!["init", "uninstall", "setup", "hook", "upgrade"].includes(command.name())) heal(root());
 	});
 
 	try {

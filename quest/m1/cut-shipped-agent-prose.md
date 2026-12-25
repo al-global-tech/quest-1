@@ -15,7 +15,7 @@ Amended 2026-12-25 (maintainer, `/quest-plan`): ✅ fold [#2510](https://github.
 Accepted scope:
 
 - **Prose**: shorter `CONTEXT.md`, `AGENTS.md`, `REVIEW.md`, packs, and skills, no `docs` or `shell` packs, one `quest hook` for context and packs, and character budgets in `skills.test.ts` replacing its prose assertions, except the one that no shipped text names the retired advisor.
-- **Host ranking**: `quest gate admit --rank <file|->`. [#2520](https://github.com/kixel-ai/quest/pull/2520) has since landed `routeCommand` and a host ranker for `quest next --hosts`, so share that ranker (`packages/cli/src/pr/fleet.ts`) and drop the PR's duplicate. Only one command owns `--rank`: if top-level `quest admit` has [landed first](/quest/m1/cli-redesign/subcommand-cleanup-admit-wait-setup-hook.md), add it there instead; otherwise that quest moves it.
+- **Host ranking**: `quest admit --rank <file|->`. [#2520](https://github.com/kixel-ai/quest/pull/2520) has since landed `routeCommand` and a host ranker for `quest next --hosts`, so share that ranker (`packages/cli/src/pr/fleet.ts`) and drop the PR's duplicate. Top-level `quest admit` replaced `quest gate admit`, so add `--rank` there, and `--tail` to `GATE_OPTIONS` (`packages/core/src/wrappers.ts`).
 - **Handoffs**: `quest iterate --checkpoint <waiting>`, `quest takeover <pr> [token]`, and `quest iterate` disarming GitHub auto-merge. Disarm only after the merge-queue guard from [#2517](https://github.com/kixel-ai/quest/pull/2517) lets the iterate proceed.
 - **Review and gate**: trivial-edit detection in `quest next` and `quest review --if-needed`, `quest next --back [--since <iso>]`, `quest gate --tail <lines>`, and the `Size:` line `quest start` stamps.
 - **Retired**: the `quest implementer` command.
@@ -52,7 +52,6 @@ Re-measure the size cut after the trims and update the PR body. The 66% is a res
 
 ## Related
 
-- [Promote quest admit and split wait and setup](/quest/m1/cli-redesign/subcommand-cleanup-admit-wait-setup-hook.md) - moves `--rank` to `quest admit` and derives `GATE_VALUES`, which `--tail` joins
 - [Consolidate PR lifecycle under quest pr](/quest/m1/cli-redesign/pr-lifecycle-and-session-holds.md) - renames `quest iterate`, which gains `--checkpoint`
 - [Delete implementer.ts](/quest/m1/slim-quest/drop-dead-outranking-and-legacy-review-parsers.md) - deletes the `implementer.ts` helpers left after the command goes
 - [Guard CLI hooks, docs, and issue drift](/quest/m1/cli-hooks-drift-and-orphan-guards.md) - also plans retiring `quest implementer`, and skips what lands here first

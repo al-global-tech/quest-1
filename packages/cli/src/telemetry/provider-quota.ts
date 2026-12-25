@@ -1,4 +1,4 @@
-// The local per-host provider quota snapshot, as `quest gate admit --probe` reports it.
+// The local per-host provider quota snapshot, as `quest admit --probe` reports it.
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -18,7 +18,7 @@ interface QuotaReading {
 	resetsAt?: string;
 }
 
-/** One provider's combined quota reading exposed by `quest gate admit --probe`. */
+/** One provider's combined quota reading exposed by `quest admit --probe`. */
 export interface ProviderQuota extends QuotaReading {
 	models?: Record<string, QuotaReading>;
 	updatedAt: string;

@@ -17,7 +17,7 @@ import { constants, hostname } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { parseHostLogEntry } from "@kixel-ai/quest-core";
+import { GATE_OPTIONS, parseHostLogEntry } from "@kixel-ai/quest-core";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
 import { admission } from "../src/ci/admission";
 import { repeated, worktree } from "../src/ci/failures";
@@ -37,6 +37,8 @@ import {
 	type Wait,
 } from "../src/ci/gate";
 import { argumentBoundary } from "../src/commands/arguments";
+import { registerGate } from "../src/commands/ci";
+import { createCli } from "../src/commands/cli";
 import { main } from "../src/main";
 import { processStart } from "../src/pr/hold-owners";
 import { readWaits } from "../src/pr/waits";
@@ -1038,6 +1040,18 @@ test("the gated command keeps its own flags, even ones Quest also parses", () =>
 	expect(argumentBoundary(["gate", "ls", "--host"])).toEqual(["gate", "--", "ls", "--host"]);
 });
 
+test("every option gate registers is read past to find its command, which may be named admit", () => {
+	const cli = createCli([], { stdout: () => {}, stderr: () => {} });
+	registerGate(cli);
+	const { options } = cli.program.commands[0]!;
+	expect(options.map((option) => option.long)).toEqual(Object.keys(GATE_OPTIONS).map((name) => `--${name}`));
+	for (const { long, required } of options) {
+		expect(required).toBe(true);
+		for (const given of [[long!, "1"], [`${long}=1`]])
+			expect(argumentBoundary(["gate", ...given, "admit", long!])).toEqual(["gate", ...given, "--", "admit", long!]);
+	}
+});
+
 test("global options after gate keep working", async () => {
 	expect(run("gate", "--version").stdout).toMatch(/^quest /);
 	stubEnv("QUEST_GATE_ADMITTED", "1");
@@ -1319,26 +1333,26 @@ describe("a command that keeps failing", () => {
 	});
 });
 
-test("gate admit waits for coordinator admission without launching a process", async () => {
+test("quest admit waits for coordinator admission without launching a process", async () => {
 	const admit = vi.spyOn(admission, "admit").mockResolvedValue(true);
 	try {
 		const output: string[] = [];
 		const write = (text: string) => {
 			output.push(text);
 		};
-		expect(await main(["--root", tempDir(), "gate", "admit"], { stdout: write, stderr: write })).toBe(0);
+		expect(await main(["--root", tempDir(), "admit"], { stdout: write, stderr: write })).toBe(0);
 		expect(output).toEqual([]);
 		expect(admit).toHaveBeenCalledTimes(1);
 		expect(admit.mock.calls[0][2]?.tryOnly).toBeFalsy();
 		admit.mockResolvedValueOnce(false);
-		expect(await main(["gate", "admit", "--try"], { stdout: write, stderr: write })).toBe(3);
+		expect(await main(["admit", "--try"], { stdout: write, stderr: write })).toBe(3);
 		expect(admit.mock.calls[1][2]?.tryOnly).toBe(true);
 	} finally {
 		admit.mockRestore();
 	}
 });
 
-test("gate admit --probe prints capacity without reserving, and excludes --try", async () => {
+test("quest admit --probe prints capacity without reserving, and excludes --try", async () => {
 	const state = tempDir();
 	const quotaFile = join(state, "provider-quota.json");
 	stubEnv("XDG_STATE_HOME", state);
@@ -1347,7 +1361,7 @@ test("gate admit --probe prints capacity without reserving, and excludes --try",
 	stubEnv("PATH", state);
 	const runProbe = async (...args: string[]) => {
 		const output: string[] = [];
-		const code = await main(["gate", ...(args.length ? args : ["admit", "--probe"])], {
+		const code = await main(args.length ? args : ["admit", "--probe"], {
 			stdout: (line) => output.push(line),
 			stderr: () => {},
 		});
@@ -1367,7 +1381,7 @@ test("gate admit --probe prints capacity without reserving, and excludes --try",
 	const missing = { state: "missing", error: expect.stringContaining("is not installed") };
 	expect(plain.json.reviewers).toEqual({ claude: missing, codex: missing });
 	// Agents guess this name for it.
-	const status = await runProbe("status");
+	const status = await runProbe("gate", "status");
 	expect(status.code).toBe(0);
 	expect(Object.keys(status.json)).toEqual(Object.keys(plain.json));
 
@@ -1400,8 +1414,10 @@ test("gate admit --probe prints capacity without reserving, and excludes --try",
 
 	for (const args of [
 		["admit", "--probe", "--try"],
-		["status", "--try"],
-		["status", "now"],
+		["admit", "now"],
+		["gate", "--try", "status"],
+		["gate", "--timeout", "1m", "status"],
+		["gate", "status", "now"],
 	])
-		expect(await main(["gate", ...args], { stdout: () => {}, stderr: () => {} })).toBe(2);
+		expect(await main(args, { stdout: () => {}, stderr: () => {} })).toBe(2);
 });

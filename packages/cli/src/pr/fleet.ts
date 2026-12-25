@@ -80,7 +80,7 @@ const overSsh = (host: string, command: string, env: NodeJS.ProcessEnv, timeout:
 		);
 	});
 
-const PROBE = "quest gate admit --probe";
+const PROBE = "quest admit --probe";
 /**
  * The remote commands to try: a login shell first, since the CLIs a worker runs are often only on its PATH, then the
  * plain command, for a server whose shell is cmd.exe or PowerShell.

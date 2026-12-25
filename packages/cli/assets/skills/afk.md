@@ -4,7 +4,7 @@ guide: Merge picks, Summaries
 ---
 
 The user is away (triggered by `afk`, `afk soon`, or as an arg on `/quest-run`, `/quest-yolo`, or `/quest-import`). Keep the current session's work going (or run `/quest-run` if idle).
-Default to making decisions instead of blocking on user input so work keeps advancing; flag the `AFK (unsure)` classes below for `/quest-back`. Clear any running `quest wait --decisions` (`t3_background_wait` `waiting: false` and stop the task).
+Default to making decisions instead of blocking on user input so work keeps advancing; flag the `AFK (unsure)` classes below for `/quest-back`. Clear any running `quest wait decisions` (`t3_background_wait` `waiting: false` and stop the task).
 
 - **Actions**: run `quest next --afk --json`; decide each `ask_human` marked `decide`, and hold those marked `hold` for `/quest-back`.
 - **Decide automatically**: for quest and PR `## Waiting` choices, open `quest-plan/*` / `quest-import/*` design choices, `/quest-import` internal issue triage (`Plan`/`Fix`), and quest deletion/deprioritization, pick the recommended or best-supported option (never take over another person's stale claim/hold unilaterally), still holding unsettled `quest-plan/*` / `quest-import/*` PRs per Merge picks. Tell dispatched agents the user is away: record every AFK decision clearly, and return hard gates or `AFK (unsure)` classes to the coordinator rather than guessing silently.

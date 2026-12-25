@@ -152,7 +152,7 @@ is always zero. With host metrics enabled, the gate also uploads the run (see
 
 ## Admit agents
 
-`quest gate admit --probe` prints a read-only JSON snapshot without reserving a
+`quest admit --probe` prints a read-only JSON snapshot without reserving a
 slot or waiting. It reports `os`, `arch`, `nix` (on PATH outside Windows),
 `pending` agents and `memory` in bytes (`total` usable, `available`, per-agent
 `need` and `headroom` equal to available minus pending reservations). The
@@ -184,11 +184,11 @@ accepts Codex and Claude tasks. External host tooling writes
 Missing, unreadable, malformed, stale (`updatedAt` older than 30 minutes), or
 expired (`resetsAt` in the past) snapshots are treated as unknown and omitted.
 
-Before dispatch, run `quest gate admit --try` on the target host. On busy
-(exit 3), leave one `quest gate admit` waiting in the background there while
+Before dispatch, run `quest admit --try` on the target host. On busy
+(exit 3), leave one `quest admit` waiting in the background there while
 other work continues. Each success admits one dispatch, which counts for five
 minutes, about as long as an agent takes to start its first build. Admission
 waits for a free gate slot and for one command's memory on top of as much for
 each agent admitted in the last five minutes; on macOS, with none, it skips the
 memory check. Running agents continue and their builds queue independently. Use
-`quest gate -- admit` to run an executable named `admit`, and likewise `status`.
+`quest gate -- status` to run an executable named `status`.

@@ -114,7 +114,7 @@ const READINESS_ENV = [
 	"ANTHROPIC_BASE_URL",
 ];
 
-/** Each harness's readiness as `quest gate admit --probe` prints it. */
+/** Each harness's readiness as `quest admit --probe` prints it. */
 export type ReviewerReadiness = Partial<Record<ReviewHarness, { state: Readiness["state"]; error?: string }>>;
 
 /**

@@ -770,7 +770,7 @@ describe("taking a PR", () => {
 			pull.queueEntry = { state };
 			const message = await refused(take(PR, null, pull.deps()));
 			expect(message).toContain(`testing in the merge queue (${state})`);
-			expect(message).toContain(`quest wait --land ${URL_}`);
+			expect(message).toContain(`quest wait land ${URL_}`);
 			expect(message).toContain(`quest iterate ${URL_} --interrupt-queue`);
 			expect(pull.writes).toEqual([]);
 			pull.checks = [failed];

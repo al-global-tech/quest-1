@@ -144,7 +144,7 @@ async function untested(github: GitHub, pr: PullRequest, snapshot: Snapshot): Pr
 	if (checks.some((check) => !own(check) && classifyCheck(check).outcome === "failing")) return;
 	throw new Refusal(
 		`${url} head ${head} is testing in ${native ? `the merge queue (${queueState})` : "quest land's queue"}, and working on it now would cancel that build; ` +
-			`leave auto-merge on, push nothing, and run quest wait --land ${url}, then quest iterate ${url} if the queue drops it. ` +
+			`leave auto-merge on, push nothing, and run quest wait land ${url}, then quest iterate ${url} if the queue drops it. ` +
 			`Only when the user explicitly asks to cancel the build, run quest iterate ${url} --interrupt-queue`,
 	);
 }

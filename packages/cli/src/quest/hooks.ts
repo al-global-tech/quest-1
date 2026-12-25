@@ -30,10 +30,14 @@ export const HOOK_COMMAND = "quest hook";
 export const PACKS_HOOK_COMMAND = "quest hook --packs";
 
 /** The command Codex's rule hooks run, since its SessionStart input does not name the harness. */
-export const CODEX_HOOK_COMMAND = "quest hook --codex";
+export const CODEX_HOOK_COMMAND = "quest hook --harness codex";
 
 /** The command Antigravity's rule hook runs, since its input differs from Claude Code's and Codex's. */
-export const AGY_HOOK_COMMAND = "quest hook --agy";
+export const AGY_HOOK_COMMAND = "quest hook --harness agy";
+
+/** What earlier versions installed for Codex and Antigravity, which `quest setup` replaces. */
+const LEGACY_CODEX_HOOK_COMMAND = "quest hook --codex";
+const LEGACY_AGY_HOOK_COMMAND = "quest hook --agy";
 
 /** Claude Code truncates longer hook context to a preview and a file path it never asks Claude to read. */
 export const CONTEXT_LIMIT = 10_000;
@@ -346,7 +350,8 @@ function withNamedHook(settings: Json, entries: readonly HookEntry[], path: stri
 		.filter(Array.isArray)
 		.flat()
 		.flatMap((item: unknown) => (isObject(item) && Array.isArray(item.hooks) ? item.hooks : [item]));
-	if (handlers.some((handler) => !isObject(handler) || handler.command !== AGY_HOOK_COMMAND))
+	const ours: unknown[] = [AGY_HOOK_COMMAND, LEGACY_AGY_HOOK_COMMAND];
+	if (handlers.some((handler) => !isObject(handler) || !ours.includes(handler.command)))
 		throw new Error(
 			`${path}: the hook named ${AGY_HOOK_NAME} runs commands other than \`${AGY_HOOK_COMMAND}\`; rename it`,
 		);
@@ -404,6 +409,7 @@ function isOurs(handler: unknown): handler is Json & { command: string } {
 		(handler.command === HOOK_COMMAND ||
 			handler.command === PACKS_HOOK_COMMAND ||
 			handler.command === CODEX_HOOK_COMMAND ||
+			handler.command === LEGACY_CODEX_HOOK_COMMAND ||
 			handler.command.endsWith("quest worktree hook"))
 	);
 }
@@ -434,7 +440,7 @@ interface HookInput {
 /** What `hook` reads beyond its input. */
 interface HookDependencies {
 	env: NodeJS.ProcessEnv;
-	/** Whether Codex runs the hook (`quest hook --codex`), whose one start hook adds the language packs too. */
+	/** Whether Codex runs the hook (`quest hook --harness codex`), whose one start hook adds the language packs too. */
 	codex?: boolean;
 	/** Whether Claude Code's language-pack hook runs (`quest hook --packs`). */
 	packs?: boolean;
@@ -645,7 +651,7 @@ interface AgyHookInput {
 }
 
 /**
- * What `quest hook --agy` prints for the Antigravity hook input in `text`, in a repository that uses Quest, and
+ * What `quest hook --harness agy` prints for the Antigravity hook input in `text`, in a repository that uses Quest, and
  * otherwise nothing. PreToolUse gets a deny naming each rule the call breaks, as `hook` gives Claude Code and Codex.
  * Antigravity runs a call whose hook fails, exits nonzero, or prints something other than JSON, so a PreToolUse
  * failure denies the call instead, naming why, as does any input that names no cwd. It also denies on an empty object
@@ -678,7 +684,7 @@ export function agyHook(text: string, env: NodeJS.ProcessEnv = process.env, flus
 	try {
 		if (value.hookEventName !== "PreToolUse")
 			throw new Error(
-				`quest hook --agy handles only SessionStart, PreToolUse, and Stop, not ${String(value.hookEventName)}; run \`quest setup\` again to update your hooks`,
+				`quest hook --harness agy handles only SessionStart, PreToolUse, and Stop, not ${String(value.hookEventName)}; run \`quest setup\` again to update your hooks`,
 			);
 		const call = value.toolCall;
 		if (typeof call?.name !== "string" || !isObject(call.args))
@@ -697,7 +703,7 @@ export function agyHook(text: string, env: NodeJS.ProcessEnv = process.env, flus
 const agyDeny = (error: unknown) =>
 	JSON.stringify({
 		decision: "deny",
-		reason: `quest hook --agy failed, so it denies this call: ${error instanceof Error ? error.message : String(error)}`,
+		reason: `quest hook --harness agy failed, so it denies this call: ${error instanceof Error ? error.message : String(error)}`,
 	});
 
 /**
@@ -894,8 +900,8 @@ function stopped(value: Partial<HookInput>, harness: string, deps: HookDependenc
 	return notices.length ? JSON.stringify({ systemMessage: notices.join("\n") }) : "";
 }
 
-/** A `quest wait --decisions`, which only marks that the user is awaited. */
-const AWAITS_USER = /\bquest\b.*\bwait\b.*--decisions\b/;
+/** A `quest wait decisions`, which only marks that the user is awaited. */
+const AWAITS_USER = /\bquest\b.*\bwait\b.*\bdecisions\b/;
 
 /**
  * The resume command for the user attending a coordinator that compacted or ran past its loop budget and stopped with nothing in flight, which only

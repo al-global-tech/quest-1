@@ -25,7 +25,7 @@ Implementation:
 - **Smooth `quest pr decide --settle-afk` (`packages/cli/src/commands/pr.ts`)**:
   - Default `--by` to `"maintainer"` when `--settle-afk` is passed (making `--by` required only when `--settle-afk` is omitted, while still rejecting `--settle-afk` with any non-`maintainer` `--by`).
 - **Complete `quest schema` coverage (`packages/cli/src/commands/schema.ts`, `packages/cli/src/ci/probe.ts`, `packages/cli/src/commands/ci.ts`, `packages/cli/src/commands/quest.ts`)**:
-  - Derive schemas with `@kixel-ai/quest-protocol/schema` and expose them through `quest schema` for JSON-emitting commands that don't take `--json`: `gate status` (and `gate admit --probe`), `test --query`, and `loop`, keeping `quest schema` with no arguments listing every supported target cleanly.
+  - Derive schemas with `@kixel-ai/quest-protocol/schema` and expose them through `quest schema` for JSON-emitting commands that don't take `--json`: `gate status` (and `admit --probe`), `test --query`, and `loop`, keeping `quest schema` with no arguments listing every supported target cleanly.
 - **Tests (`packages/cli/test/cli.test.ts` and relevant command tests)**:
   - Verify grouped help headings, `init`/`uninstall`/`upgrade` help bodies, `pr decide --settle-afk` without `--by`, and `quest schema` outputs validating real sample outputs of `gate status`, `test --query`, and `loop`.
 

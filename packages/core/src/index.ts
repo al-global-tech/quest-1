@@ -358,4 +358,4 @@ export {
 	waitingQuest,
 } from "./unblocked";
 export { onMaintainer, readWait, standingWaits, type Wait, waitItems, waitLine, waits } from "./waiting";
-export { gateBoundary, programName, questCommand, SHIM_FIRST, shellScript, unwrap } from "./wrappers";
+export { GATE_OPTIONS, gateBoundary, programName, questCommand, SHIM_FIRST, shellScript, unwrap } from "./wrappers";
