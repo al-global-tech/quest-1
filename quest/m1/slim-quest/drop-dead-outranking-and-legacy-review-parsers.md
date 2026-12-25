@@ -4,7 +4,7 @@
 
 Delete `packages/cli/src/telemetry/implementer.ts` and the code that exists only for it, once nothing calls it.
 
-Non-goals: retiring the `quest implementer` command here (the required quest does), or retiring `quest writer` / `WRITER_EXPERIMENTS`.
+Non-goals: retiring the `quest implementer` command here (the required quest does), or retiring `WRITER_EXPERIMENTS`.
 
 ## Plan
 

@@ -525,12 +525,13 @@ function explainKey(name: string, key: { digest: string; material: KeyMaterial }
 	return lines.map((line) => `${name} ${line.join(" ")}\n`).join("");
 }
 
-/** What `quest test --json` prints: the picked tasks, once per operating system. */
+/** What `quest test --json` prints: a GitHub Actions matrix with an entry per picked task and operating system. */
 export const testOutput = s.object({
 	include: s.array(
 		s.object({
 			task: s.string(),
 			os: s.enum(HOST),
+			/** Null for a setup step. */
 			tier: s.nullable(s.enum(TASK_TIERS)),
 			tags: s.array(s.string()),
 			after: s.array(s.string()),

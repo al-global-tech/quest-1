@@ -13,7 +13,7 @@ import { changes, mergeBase, resolveBase } from "../ci/changed";
 import { ciPost } from "../ci/ci-post";
 import { fmt } from "../ci/fmt";
 import { gate } from "../ci/gate";
-import { hostProbe } from "../ci/probe";
+import { hostProbe, hostProbeOutput } from "../ci/probe";
 import { nativeOs, rootManifest, test as runTests, testOutput } from "../ci/test";
 import { git } from "../sys/git";
 import { cancelled, interrupts } from "../sys/interrupt";
@@ -24,7 +24,9 @@ import { type Cli, DOCS, JsonOption, UsageError } from "./cli";
 
 /** Register `quest gate`. */
 export function registerGate(cli: Cli): void {
-	const { argv, print, program, settle, warn } = cli;
+	const { argv, outputs, printJson, program, settle, warn } = cli;
+	outputs.set("gate status", hostProbeOutput);
+	outputs.set("gate admit --probe", hostProbeOutput);
 	program
 		.command("gate")
 		.summary("Run a CPU-heavy command or admit an agent")
@@ -35,7 +37,7 @@ export function registerGate(cli: Cli): void {
 				"calls such as quest review, servers, and formatters out. A nested gate runs at once.\n\n" +
 				"`quest gate admit` waits for room to dispatch one subagent; --try exits 3 when busy instead, and " +
 				"--probe prints host capacity and reviewer readiness as JSON without reserving. `quest gate status` " +
-				"is `quest gate admit --probe`. `quest gate -- <command>` runs an executable named admit or status.\n\n" +
+				"is `quest gate admit --probe`, whose fields `quest schema gate status` prints. `quest gate -- <command>` runs an executable named admit or status.\n\n" +
 				"Over SSH, gate the remote command last on its own non-pty connection: `ssh -S none host 'cd <dir> " +
 				"&& exec quest gate <command>'`, without exec in cmd.exe or PowerShell.\n\n" +
 				"QUEST_GATE_PRIORITY=1 puts a check that lands PRs past the queue, waiting only for memory.\n\n" +
@@ -60,7 +62,7 @@ export function registerGate(cli: Cli): void {
 				if (args.length || options.timeout !== undefined)
 					throw new UsageError("gate admit accepts only --try or --probe");
 				if (status || options.probe) {
-					settle(hostProbe(process.env), (probe) => print(JSON.stringify(probe)));
+					settle(hostProbe(process.env), (probe) => printJson(hostProbeOutput, probe));
 					return;
 				}
 				const deps = processAdmission(process.env, warn);
@@ -293,7 +295,7 @@ export function registerFmt(cli: Cli): void {
 	const { outcome, program, root } = cli;
 	program
 		.command("fmt")
-		.summary("Format the repository in its dev shell")
+		.summary("Format the repository in its dev shell (its help: quest help fmt)")
 		.description(
 			"Format the repository with its dev shell's treefmt, or the run script of quest.toml's [fmt] table. " +
 				"Every argument after fmt goes to the formatter, --help and --root included, so Quest's own --root " +

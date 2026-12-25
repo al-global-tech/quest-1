@@ -1,0 +1,324 @@
+// The facts `plan` decides from, and the reads that collect them.
+
+import { type Doc, type HostFacts, questBranch } from "@kixel-ai/quest-core/doc";
+import {
+	InputError,
+	type OpenPull,
+	type PullFiles,
+	type PullRequest,
+	type Repository,
+	type Status,
+} from "@kixel-ai/quest-core/forge";
+import { issueReferences } from "@kixel-ai/quest-core/issues";
+import { autoMergeOptOut, MANIFEST_FILE } from "@kixel-ai/quest-core/manifest";
+import { handedBack } from "@kixel-ai/quest-core/pr-body";
+import { ready } from "@kixel-ai/quest-core/ready";
+import type { CheckedWait, WaitingQuest } from "@kixel-ai/quest-core/unblocked";
+import { namedPullRequests, openPullRequests, pullsBetween } from "@kixel-ai/quest-github/claims";
+import {
+	GitHubGraphQLError,
+	type GitHubReader,
+	object,
+	repositoryPath,
+	requirements,
+} from "@kixel-ai/quest-github/client";
+import { fileTexts, headFiles, namedPullFiles, openPullFiles } from "@kixel-ai/quest-github/files";
+import { REVIEW_CONTEXT, reviewStatuses, writerComments } from "@kixel-ai/quest-github/review-trust";
+import { pullRequestStatuses } from "@kixel-ai/quest-github/status";
+import type { ReviewAttempt } from "@kixel-ai/quest-protocol/pr-state";
+import { attemptStall } from "../../review/stall";
+import { git } from "../../sys/git";
+import { isCachedRunawaySession } from "../../telemetry/health";
+import { type PrStateDependencies, pullStates, type PullState as RecordedPull } from "../../telemetry/pr-state";
+import { type ClaimDependencies, held, same, type Upstream, upstreamTip } from "../claims";
+import { landingCheck } from "../landed";
+import { checkWaits } from "../liveness";
+import { compactions, currentSession, spentLoop } from "../loop";
+import { PARKING, parkedLanding, type Routine, routine, supersededDraft } from "../routine";
+import { type Reason, reason } from "./action";
+
+/** One open PR as `plan` reads it. */
+export interface PullState {
+	/** Its triage from the sweep over every open PR. */
+	sweep: PullFiles;
+	pull: Pick<OpenPull, "branch" | "head" | "body">;
+	/** Null when the sweep already settles it: held, or in the merge queue. */
+	status: Status | null;
+	/** Its `## Waiting` items. */
+	waits: CheckedWait[];
+	/** Whether its base refuses a head with unresolved review threads. */
+	resolvesThreads: boolean;
+	/** The workflow files on its base, which say where a required check runs. */
+	workflows: readonly string[];
+	/** Why its base lands nothing without a maintainer's pick, or null when it does. */
+	optOut: string | null;
+	/** Whether it is a planning PR that needs no pick of its own. */
+	routine: Routine | null;
+	/** Whether `quest pr park` can retire a draft into its base. */
+	parkable: boolean;
+	/** Its writers and review findings as Kixel Quest records them, or null when unknown. */
+	recorded: RecordedPull | null;
+	/** Its status for its action to carry, read even when the sweep settles it; only for a PR asked for by name. */
+	shown?: Status;
+	/** Why its failing review stopped converging since a writer last commented, or null while it has not. */
+	stall: string | null;
+}
+
+/** Everything `plan` decides from. */
+export interface NextFacts {
+	/** The upstream, as `owner/repo`. */
+	repository: string;
+	/** Who is asking, and whether they can push to the upstream. */
+	viewer: string;
+	push: boolean;
+	/** The upstream default branch's quests, and the folder its tree sits in, such as `app/`, or `""` at the top level. */
+	docs: Doc[];
+	prefix: string;
+	pulls: PullState[];
+	/** The base quests with `## Waiting` items, in `quest waiting`'s order. */
+	waiting: WaitingQuest[];
+	/** The quest branches someone holds, and the PR on each. */
+	claims: { branch: string; url: string | null }[];
+	/** The local date, `YYYY-MM-DD`. */
+	today: string;
+	/** Epoch milliseconds. */
+	now: number;
+	/** The host asking. */
+	host: HostFacts;
+	afk: boolean;
+	/** Why the session asking should hand its loop to a fresh one, if it should. */
+	rotation: Reason[];
+	/**
+	 * The PRs asked for by number, the only ones to get an action, or null for every PR, quest, and wait. `pulls` may
+	 * hold others that decide theirs.
+	 */
+	only: readonly number[] | null;
+}
+
+/** Why the session `env` names should hand the loop at `root` to a fresh one: it compacted, its spend is flagged as runaway, or it ran the loop past its budget. */
+export function rotation(env: NodeJS.ProcessEnv, root: string, now = Date.now()): Reason[] {
+	const session = currentSession(env);
+	if (session === null) return [];
+	const count = compactions(env, session);
+	const spent = spentLoop(root, session, now);
+	return [
+		...(count > 0 ? [reason("compacted", String(count))] : []),
+		...(isCachedRunawaySession(env, session.harness, session.session) ? [reason("runaway")] : []),
+		...(spent !== null ? [reason("loop_budget", spent.spent)] : []),
+	];
+}
+
+/** `only`'s open PRs, with the ones that decide their actions: the draft one parks, and the PR parking one. */
+async function readNamed(reader: GitHubReader, repository: Repository, only: readonly number[]) {
+	const read = (numbers: readonly number[]) =>
+		Promise.all([namedPullFiles(reader, repository, numbers), namedPullRequests(reader, repository, numbers)]);
+	const [sweeps, open] = await read(only);
+	const name = `${repository.owner}/${repository.repo}`.toLowerCase();
+	const linked = await Promise.all(
+		open.map(async ({ branch, body, draft, head, number }) => {
+			if (head?.toLowerCase() !== name) return [];
+			if (PARKING.test(branch)) return [supersededDraft(body)?.number ?? []].flat();
+			// `quest pr park` ends its branch with the draft's number.
+			return draft && branch.startsWith("quest/") && handedBack(body)
+				? pullsBetween(reader, repository, "quest-park/", `-${number}`)
+				: [];
+		}),
+	);
+	const others = [...new Set(linked.flat())].filter((number) => !only.includes(number));
+	const context = await Promise.all(
+		others.map((number) =>
+			read([number]).catch((error: unknown) => {
+				// A body may name a PR that is not there, which a sweep would not list either.
+				if (error instanceof GitHubGraphQLError && error.types.every((type) => type === "NOT_FOUND")) return [[], []];
+				throw error;
+			}),
+		),
+	);
+	return {
+		sweeps: [...sweeps, ...context.flatMap(([files]) => files)],
+		open: [...open, ...context.flatMap(([, pulls]) => pulls)],
+	};
+}
+
+/**
+ * Read what `plan` decides from: `docs` at the upstream default branch's tip `base`, and everything else live. With
+ * `only`, it reads just those PRs, never the others, the claims, or the quests' waits.
+ */
+export async function gather(
+	root: string,
+	up: Upstream,
+	tree: { base: string; branches: Map<string, string>; docs: Doc[] },
+	options: Pick<NextFacts, "afk" | "today" | "now" | "rotation" | "host"> & { only: readonly PullRequest[] | null },
+	deps: ClaimDependencies & PrStateDependencies,
+): Promise<NextFacts> {
+	if (up.github === null) throw new Error("quest next reads GitHub, and the remote is not on GitHub");
+	const { repository, repositoryId, defaultBranch, push, prefix } = up.github;
+	const { docs, base } = tree;
+	const reader = await deps.reader(repository);
+	for (const pull of options.only ?? [])
+		if (!same(pull, repository))
+			throw new InputError(
+				`${pull.owner}/${pull.repo}#${pull.number} is not in ${repository.owner}/${repository.repo}, whose PRs this checkout's quest next sorts`,
+			);
+	const only = options.only && [...new Set(options.only.map(({ number }) => number))];
+	const [{ sweeps, open }, viewer, claims] = await Promise.all([
+		only
+			? readNamed(reader, repository, only)
+			: Promise.all([openPullFiles(reader, repository), openPullRequests(reader, repository)]).then(
+					([sweeps, open]) => ({ sweeps, open }),
+				),
+		reader.viewer(),
+		only
+			? []
+			: held(root, up, ready(docs, options.today).map(questBranch), deps, tree.branches).then(({ claims }) => claims),
+	]);
+	const byNumber = new Map(open.map((pull) => [pull.number, pull]));
+	// A PR opened or closed between the two reads is left to the next run.
+	const pulls = sweeps.filter(({ number }) => byNumber.has(number));
+	for (const number of only ?? [])
+		if (!pulls.some((each) => each.number === number))
+			deps.warn(`https://github.com/${repository.owner}/${repository.repo}/pull/${number} is not open`);
+	const settled = (sweep: PullFiles) => sweep.inMergeQueue === true || sweep.idleReason === "held";
+	const unsettled = pulls.filter((sweep) => !settled(sweep));
+	// A PR asked for by name shows its status even where the sweep decides its action.
+	const shown = only ? pulls : unsettled;
+	const bases = [...new Set(unsettled.map((sweep) => sweep.base!))];
+	const [statuses, recorded, waiting, needs] = await Promise.all([
+		pullRequestStatuses(
+			shown.map(({ number }) => ({ ...repository, number })),
+			reader.deps,
+		),
+		pullStates(
+			unsettled.map(({ number }) => ({ repositoryId, number })),
+			deps,
+		),
+		checkWaits(
+			root,
+			up.github,
+			// Only the PRs' own waits count toward their actions.
+			only ? [] : docs,
+			pulls.map(({ number }) => byNumber.get(number)!).filter((pull) => handedBack(pull.body)),
+			{ today: options.today, now: options.now, base: () => base, reader: deps.reader, warn: deps.warn },
+		),
+		Promise.all(
+			bases.map(async (branch) => {
+				const needs = await requirements(reader, repository, branch);
+				const { rules } = needs;
+				const parkable = branch === defaultBranch && parkedLanding(needs) !== null;
+				const resolvesThreads = rules.some(
+					(rule) => rule.type === "pull_request" && object(rule.parameters).required_review_thread_resolution === true,
+				);
+				const tip = branch === defaultBranch ? base : upstreamTip(root, up.git, branch);
+				const manifest = git(root, ["ls-tree", "--full-tree", "--name-only", tip, MANIFEST_FILE]);
+				const optOut = autoMergeOptOut(manifest === "" ? null : git(root, ["show", `${tip}:${MANIFEST_FILE}`]));
+				return [branch, { resolvesThreads, workflows: workflowsAt(root, tip), optOut, parkable }] as const;
+			}),
+		),
+	]);
+	const status = new Map(shown.map(({ number }, index) => [number, statuses[index]!]));
+	const records = new Map(unsettled.map(({ number }, index) => [number, recorded[index]!]));
+	const required = new Map(needs);
+	const handed = new Map(waiting.map((each) => [each.pr, each]));
+	const name = `${repository.owner}/${repository.repo}`;
+	const inBase = (pull: OpenPull) => pull.head?.toLowerCase() === name.toLowerCase();
+	const routines = new Map(
+		await Promise.all(
+			unsettled.map(async (sweep) => {
+				const pull = byNumber.get(sweep.number)!;
+				if (!inBase(pull)) return [sweep.number, null] as const;
+				const [head, target] = [sweep.headSha!, sweep.base!];
+				const kind = await routine(
+					{ branch: pull.branch, body: pull.body, changes: sweep.changes, prefix },
+					{
+						texts: (at, paths) => fileTexts(reader, repository, at === "head" ? head : target, paths),
+						draft: async (number) => {
+							const draft = byNumber.get(number);
+							const sha = pulls.find((each) => each.number === number)?.headSha;
+							return draft?.draft && inBase(draft) && sha !== undefined ? { branch: draft.branch, sha } : null;
+						},
+					},
+				);
+				if (kind !== "park") return [sweep.number, kind] as const;
+				// Nothing reviewed it, so the head's own files must be the one quest, and the check it would land by stands in.
+				if ((await headFiles(reader, repository, target, head))?.length !== 1) return [sweep.number, null] as const;
+				const findings = await landingCheck(root)({
+					remote: `https://github.com/${name}.git`,
+					base: target,
+					branch: pull.branch,
+					sha: head,
+					token: deps.github().token,
+					repository: name,
+					closing: issueReferences(pull.body, name, true),
+				});
+				return [sweep.number, findings.length === 0 ? kind : null] as const;
+			}),
+		),
+	);
+	const stalls = new Map(
+		await Promise.all(
+			unsettled.map(async ({ number }, index) => {
+				const attempts = recorded[index]?.progress.attempts ?? [];
+				const failing = status.get(number)!.checks.failing.some((check) => check.name === REVIEW_CONTEXT);
+				if (!failing || attemptStall(attempts) === null) return [number, null] as const;
+				return [number, await stallSince(reader, { ...repository, number }, attempts)] as const;
+			}),
+		),
+	);
+	return {
+		repository: name,
+		viewer,
+		push: push === true,
+		docs,
+		prefix,
+		pulls: pulls.map((sweep) => ({
+			sweep,
+			pull: byNumber.get(sweep.number)!,
+			status: settled(sweep) ? null : (status.get(sweep.number) ?? null),
+			...(only && { shown: status.get(sweep.number)! }),
+			waits: handed.get(sweep.url)?.waits ?? [],
+			...(required.get(sweep.base!) ?? { resolvesThreads: false, workflows: [], optOut: null, parkable: false }),
+			routine: routines.get(sweep.number) ?? null,
+			recorded: records.get(sweep.number) ?? null,
+			stall: stalls.get(sweep.number) ?? null,
+		})),
+		waiting: waiting.filter(({ pr }) => pr === null),
+		claims,
+		...options,
+		only,
+	};
+}
+
+/**
+ * Why `attempts` on `pr` stalled since a writer last commented or a review last passed or was accepted, as `quest review`
+ * counts it, or null. Attempts carry no time, so the failed review statuses set since say how many came after.
+ */
+async function stallSince(
+	reader: GitHubReader,
+	pr: PullRequest,
+	attempts: readonly ReviewAttempt[],
+): Promise<string | null> {
+	const [comments, reviews] = await Promise.all([writerComments(reader, pr), reviewStatuses(reader, pr)]);
+	const last = comments.at(-1);
+	const told = last === undefined ? -Infinity : Date.parse(last.at);
+	// GraphQL names only each commit's newest status, so a commit reviewed since then lists every one it was given.
+	const lists = await Promise.all(
+		reviews
+			.filter(({ status }) => Date.parse(String(status.createdAt)) > told)
+			.map(({ oid }) => reader.all(`${repositoryPath(pr)}/commits/${oid}/statuses?per_page=100`)),
+	);
+	const set = lists
+		.flat()
+		.filter(({ context }) => context === REVIEW_CONTEXT)
+		.map(({ state, created_at }) => ({ state, at: Date.parse(String(created_at)) }));
+	const answered = Math.max(told, ...set.filter(({ state }) => state === "success").map(({ at }) => at));
+	if (answered === -Infinity) return attemptStall(attempts);
+	return attemptStall(attempts, set.filter(({ state, at }) => state === "failure" && at > answered).length);
+}
+
+/** The text of each workflow file at `commit`. */
+function workflowsAt(root: string, commit: string): string[] {
+	return git(root, ["ls-tree", "--full-tree", "-z", "--name-only", commit, ".github/workflows/"])
+		.split("\0")
+		.filter((path) => /\.ya?ml$/.test(path))
+		.map((path) => git(root, ["show", `${commit}:${path}`]));
+}
