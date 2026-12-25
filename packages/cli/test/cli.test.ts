@@ -354,7 +354,7 @@ test("help groups the commands, a newcomer's before Quest's own plumbing", () =>
 	const last = (names: string[]) => Math.max(...names.map((name) => order.indexOf(name)));
 	const plumbing = ["hook", "resolve", "loop", "records", "ci", "cache"].map((name) => order.indexOf(name));
 	expect(plumbing).not.toContain(-1);
-	expect(last(["init", "setup", "check", "unblocked", "start", "review", "merge"])).toBeLessThan(Math.min(...plumbing));
+	expect(last(["init", "setup", "check", "unblocked", "start", "review", "pr"])).toBeLessThan(Math.min(...plumbing));
 	expect(groups["Reference:"]).toContain("help");
 	expect(helpGroups(run("pr", "--help").stdout)["Commands:"]).toContain("help");
 });

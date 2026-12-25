@@ -1040,7 +1040,7 @@ describe("sharing one account", () => {
 
 	test("in any order of requests, at most one session holds the PR, and no takeover removes its label", async () => {
 		const outcomes = new Set<string>();
-		for (let seed = 1; seed <= 300; seed++) {
+		for (let seed = 1; seed <= 600; seed++) {
 			let state = seed;
 			const random = (below: number) => {
 				state = (Math.imul(state, 1103515245) + 12345) & 0x7fffffff;
@@ -1088,13 +1088,24 @@ describe("sharing one account", () => {
 			const running = new Set(["a", "b", "c"]);
 			const sessions = Promise.all([...running].map((name) => work(name).finally(() => running.delete(name))));
 			sessions.catch(() => {});
+			// Half the seeds mix requests evenly; in the rest a session may run on alone, so another's lands long after its reads.
+			const longest = seed % 4 < 2 ? 1 : 16;
+			let ahead = "";
+			let burst = 0;
 			while (running.size > 0) {
 				await new Promise((go) => setImmediate(go));
 				// Picking before every session has a request in would let this host's speed decide who gets ahead.
 				if (running.size === 0 || [...running].some((name) => !waiting.some((request) => request.name === name)))
 					continue;
 				waiting.sort((a, b) => a.name.localeCompare(b.name));
-				waiting.splice(random(waiting.length), 1)[0]!.go();
+				if (burst-- <= 0 || !waiting.some(({ name }) => name === ahead)) {
+					ahead = waiting[random(waiting.length)]!.name;
+					burst = random(longest);
+				}
+				const own = waiting.filter(({ name }) => name === ahead);
+				const next = own[random(own.length)]!;
+				waiting.splice(waiting.indexOf(next), 1);
+				next.go();
 			}
 			await sessions;
 			expect(pull.comments).toEqual([]);
