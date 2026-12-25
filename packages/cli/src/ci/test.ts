@@ -135,6 +135,8 @@ interface TestIO {
 	stderr(text: string): void;
 	env: NodeJS.ProcessEnv;
 	now(): number;
+	/** How each task is gated, defaulting to the host's gate. */
+	gate?: typeof gate;
 	/** Fetch implementation for remote task cache requests, defaulting to global `fetch`. */
 	fetch?: typeof globalThis.fetch;
 	/** This host's CPU instruction-set features, defaulting to what the host reports. */
@@ -1426,7 +1428,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				const prefix = `${(workspaceTask ? task.name : first.name).padEnd(width)} | `;
 				const flushes: (() => void)[] = [];
 				let started: number | undefined;
-				const code = await gate(command(batch, runtime), {
+				const code = await (io.gate ?? gate)(command(batch, runtime), {
 					memory: isLight(task) ? LIGHT_MEMORY : undefined,
 					run: {
 						cwd: top,

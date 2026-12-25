@@ -2,7 +2,8 @@
 // and collecting their reports.
 
 import { expect, test } from "bun:test";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import {
 	chmodSync,
 	existsSync,
@@ -15,6 +16,7 @@ import {
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
+import { constants } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -29,9 +31,11 @@ import {
 } from "@kixel-ai/quest-core";
 import { waitFor } from "@kixel-ai/quest-test-support/stubs";
 import { resolveBase } from "../src/ci/changed";
+import type { gate } from "../src/ci/gate";
 import { DEV_SHELL_ENV_SCHEMA_VERSION, nixSystem } from "../src/ci/task-cache";
 import { manifestProblems, nativeOs, test as questTest, type TestOptions } from "../src/ci/test";
 import { main } from "../src/main";
+import { follow, requested, signalGroup } from "../src/sys/interrupt";
 import { pathExecutable } from "../src/sys/program";
 import { supervise } from "../src/sys/supervise";
 import { writeObject } from "../src/sys/user-config";
@@ -148,6 +152,32 @@ function stubs(): { bin: string; log: string } {
 	return { bin, log };
 }
 
+/**
+ * A gate that runs its command at once and signals its group, for the hundreds of tasks here that test no more of
+ * the gate: ending one through the real gate reads every process on a host without systemd scopes.
+ */
+const openGate: typeof gate = async (command, { run } = {}) => {
+	const { cwd, env, cancel, output, admitted } = run!;
+	const child = spawn(command[0]!, command.slice(1), {
+		cwd,
+		env: { ...env, ...admitted() },
+		stdio: ["ignore", "pipe", "pipe"],
+		detached: true,
+	});
+	output(child.stdout, child.stderr);
+	const unfollow = follow(
+		cancel,
+		() => signalGroup(child.pid!, requested(cancel.signal)),
+		() => signalGroup(child.pid!, "SIGKILL"),
+	);
+	try {
+		const [code, signal] = (await once(child, "close")) as [number | null, NodeJS.Signals | null];
+		return code ?? 128 + constants.signals[signal!];
+	} finally {
+		unfollow();
+	}
+};
+
 /** A PATH directory whose `quest` runs this checkout's CLI, for the real gate. */
 function realQuest(): string {
 	const bin = tempDir();
@@ -211,13 +241,8 @@ async function runIn(
 			},
 			// The test's own config home, since Bun's homedir() ignores the HOME packages/test-support sets: the host's
 			// config, such as its host metrics consent, would change the commands a run starts.
-			// Its tasks run as inside an admitted command, so the host's other gates never hold them.
-			env: {
-				PATH: `${bin}:${process.env.PATH}`,
-				XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
-				QUEST_GATE_ADMITTED: "1",
-				...env,
-			},
+			env: { PATH: `${bin}:${process.env.PATH}`, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, ...env },
+			gate: openGate,
 			now,
 			fetch: remoteFetch,
 			cpuFeatures,
@@ -4092,9 +4117,9 @@ test.if(posix)(
 						PATH: stablePath,
 						XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
 						XDG_CACHE_HOME: cacheHome,
-						QUEST_GATE_ADMITTED: "1",
 						...extraEnv,
 					},
+					gate: openGate,
 					now: () => 0,
 				},
 			);
