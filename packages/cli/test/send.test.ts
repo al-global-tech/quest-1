@@ -2466,8 +2466,10 @@ test("a repository renamed behind a cached name keeps its records, sent under th
 		name = "moved";
 		return Response.json({ error: "not admitted here" }, { status: 422 });
 	}) as typeof fetch;
+	rmSync(flushRequest(env));
 	await sendPass(deps);
 	expect(pending(env)).toHaveLength(1);
+	expect(existsSync(flushRequest(env))).toBe(true);
 	await sendPass(deps);
 	expect(sent).toEqual(["acme/proj", "acme/moved"]);
 	expect(pending(env)).toHaveLength(0);

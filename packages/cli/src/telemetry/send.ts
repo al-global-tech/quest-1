@@ -971,7 +971,11 @@ async function sendTo(deps: SendDependencies, ready: Prepared, out: Pass): Promi
 					settle(q);
 					forget(deps.env, own, q.pending);
 				}
-				if (moved) continue;
+				if (moved) {
+					// Nothing else queues a pass on a host that has gone quiet.
+					requestFlush(deps.env);
+					continue;
+				}
 				const notice = once(
 					deps.env,
 					`refused-repository:${url}:${repositoryId}`,
