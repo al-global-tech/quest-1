@@ -65,7 +65,7 @@ function upstreamFailure(error: unknown): Omit<Failure, "message"> | null {
 			retryAfterSeconds: error.retryAfterSeconds,
 			recovery: "Run the command again after retryAfterSeconds.",
 		};
-	if (error instanceof GitHubOutage)
+	if (error instanceof GitHubOutage || (error instanceof GitHubGraphQLError && error.outage))
 		return { code: "github_unavailable", category: "outage", retryable: true, recovery: "Run the command again." };
 	if (error instanceof GitHubHttpError) return refused(error.status, error.source);
 	if (error instanceof GitHubGraphQLError) {

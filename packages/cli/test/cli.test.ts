@@ -407,6 +407,7 @@ test("each kind of error leaves its exit code and names what a caller does about
 		[new GitHubHttpError(404, "x", source), 1, { code: "github_not_found", credentialSource: source }],
 		[new GitHubHttpError(422, "x", source), 1, { code: "github_refused", category: "failure" }],
 		[new GitHubGraphQLError(["FORBIDDEN"], ["x"], source), 1, { category: "auth", credentialSource: source }],
+		[new GitHubGraphQLError(["INTERNAL"], ["x"]), 1, { code: "github_unavailable", retryable: true }],
 		// Context around an outage keeps it retryable, and never turns a wrapped refusal into another exit code.
 		[new Error("PR #1", { cause: new GitHubOutage("x") }), 1, { category: "outage", message: "PR #1" }],
 		[new Error("x", { cause: new Refusal("y") }), 1, { category: "failure", code: "failed", retryable: false }],

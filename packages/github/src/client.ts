@@ -237,6 +237,11 @@ export class GitHubGraphQLError extends Error {
 			`GitHub GraphQL error: ${messages.join("; ")}${types.some((type) => type && ACCESS_ERRORS.has(type)) ? using(source) : ""}`,
 		);
 	}
+
+	/** Whether GitHub itself failed to run the operation, which it answers with a 200 and one of these. */
+	get outage(): boolean {
+		return this.types.includes("INTERNAL") || /something went wrong while executing your query/i.test(this.message);
+	}
 }
 
 /** Whether a read failed for an outage or its caller's stop, an `AbortError`, so its answer is unknown, never a no. */
