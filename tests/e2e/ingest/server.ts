@@ -2,8 +2,8 @@
 
 import { afterAll, beforeAll, expect } from "bun:test";
 import { createHash } from "node:crypto";
-import { ingestTokens, tokenDigests } from "@kixel-ai/quest-server/auth";
-import { owners, routes } from "@kixel-ai/quest-server/main";
+import { ingestTokens, ownerIds, tokenDigests } from "@kixel-ai/quest-server/auth";
+import { routes } from "@kixel-ai/quest-server/main";
 import { ISSUER, verifier } from "@kixel-ai/quest-server/oidc";
 import { type Connection, rows } from "@kixel-ai/quest-server/shared/clickhouse";
 import { sharedClickHouse } from "@kixel-ai/quest-server/test/clickhouse";
@@ -67,7 +67,7 @@ export function ingestServer() {
 						if (sender === 3) throw new Error("GitHub unavailable");
 						return sender === 1;
 					},
-					oidc: { verify: verifier({ fetch: github, now: () => NOW }), owners: owners("Kixel-AI") },
+					oidc: { verify: verifier({ fetch: github, now: () => NOW }), owners: ownerIds("Kixel-AI:355263551") },
 					now: () => NOW,
 				},
 			}),

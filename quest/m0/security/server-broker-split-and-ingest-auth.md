@@ -31,7 +31,3 @@ Implementation:
   - Update CLI/server docs for `github-broker.json`, `QUEST_GITHUB_BROKER_TOKENS`, and `422` non-writer refusal behavior.
   - Cross-repo host & server provisioning is tracked in [kixel-ai/dotfiles#1600](https://github.com/kixel-ai/dotfiles/issues/1600).
   - Add server & CLI e2e tests proving: telemetry `ingest.json` tokens are refused on `/ingest/github-token`; broker tokens enforce repo scopes; `/ingest/repositories` omits unreadable private repos; non-writer posts to `/ingest/reviews` (including partial cross-repo `outcomes`), `/ingest/holds`, `/ingest/records`, `/ingest/merges`, and `/ingest/queue` return `422` and are dropped cleanly by `quest records flush`.
-
-## Related
-
-- [Gate webhooks on admitted repositories and add server/cache rate limits](/quest/m0/security/server-webhook-admission-and-limits.md) - adds `rejected` eviction throttling and `pr-state` fan-out bounds on the same server

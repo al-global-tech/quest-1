@@ -30,7 +30,14 @@ import { taskCacheEvent } from "./endpoints/task-cache";
 import { type Claims, isJwt, Refused } from "./oidc";
 import { Unfit } from "./rows";
 import { budgeted, type Connection, insert, rows as query } from "./shared/clickhouse";
+import type { Limiter } from "./shared/limits";
 import { ENDPOINTS } from "./wire";
+
+/**
+ * How many posts one Actions run, or one ingest token's holder, may make to `/ingest/ci` at once and per minute: two
+ * from each of the 256 jobs GitHub runs from one matrix.
+ */
+export const CI_POSTS = 512;
 
 const UTF8 = new TextDecoder("utf-8", { fatal: true });
 
@@ -69,7 +76,8 @@ async function authorize(
 			"Retry-After": "60",
 		});
 	}
-	if (!config.oidc.owners.includes(claims.owner)) return refuse(403, `${claims.owner}'s repositories do not post here`);
+	if (config.oidc.owners.get(claims.owner) !== claims.ownerId)
+		return refuse(403, `${claims.owner}'s repositories do not post here`);
 	return { kind: "oidc", claims };
 }
 
@@ -223,6 +231,8 @@ export async function handleIngest(
 	config: IngestConfig,
 	/** ClickHouse as the bounded read-only user, which answers {@link PR_STATE}. */
 	reader: Connection,
+	/** Bounds `/ingest/ci` posts at {@link CI_POSTS}. */
+	ciPosts: Limiter,
 ): Promise<Response> {
 	if (path === TASK_CACHE_EVENTS_PATH) return taskCacheEvent(request, config);
 	const kind =
@@ -236,6 +246,14 @@ export async function handleIngest(
 	if (request.method !== method) return refuse(405, `use ${method}`, { Allow: method });
 	const poster = await authorize(request, kind, config);
 	if (poster instanceof Response) return poster;
+	if (kind === "ci") {
+		const from =
+			poster.kind === "token"
+				? `${poster.sender.person}@${poster.sender.host}`
+				: `${poster.claims.repository} run ${poster.claims.runId}`;
+		if (!ciPosts(from, config.now()))
+			return refuse(429, `${from} posted over ${CI_POSTS} times in a minute; retry later`, { "Retry-After": "60" });
+	}
 	if (kind === "repositories") {
 		config = { ...config, db: budgeted(config.db) };
 		try {
