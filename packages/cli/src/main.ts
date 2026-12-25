@@ -21,7 +21,7 @@ import {
 } from "./commands/quest";
 import { registerModels, registerReview } from "./commands/review";
 import { registerSchema } from "./commands/schema";
-import { registerImplementer, registerQuery, registerRecords, registerWriter } from "./commands/telemetry";
+import { registerQuery, registerRecords, registerWriter } from "./commands/telemetry";
 import { heal } from "./quest/setup";
 
 /** Every command by the workflow it serves, in the order help lists them: a newcomer's first, Quest's own plumbing last. */
@@ -42,7 +42,6 @@ const GROUPS: Record<string, ((cli: Cli) => void)[]> = {
 	"Telemetry & plumbing:": [
 		registerQuery,
 		registerRecords,
-		registerImplementer,
 		registerWriter,
 		registerLoop,
 		registerHook,
