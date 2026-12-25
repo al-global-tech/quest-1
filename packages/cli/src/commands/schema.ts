@@ -3,6 +3,7 @@
 import { type Schema, toJsonSchema } from "@kixel-ai/quest-protocol/schema";
 import type { Command } from "commander";
 import { type Cli, JsonOption, UsageError } from "./cli";
+import { errorOutput } from "./failure";
 
 /** Every command under `parent` that takes `--json`, by its name after `quest`, with the schema of its output. */
 function outputs(parent: Command, prefix = ""): Map<string, Schema<unknown>> {
@@ -24,12 +25,12 @@ export function registerSchema(cli: Cli): void {
 		.summary("Print the JSON Schema of what a command's --json prints")
 		.description(
 			"Print the JSON Schema of what a command's --json prints, or list the commands that take --json with " +
-				"no command. Where a command prints one object per line, the schema is each object's.\n\n" +
+				"no command. `quest schema error` describes the object a failed --json command prints as the last line of stderr.\n\n" +
 				"Exits 0 when done and 2 for a command that takes no --json.",
 		)
 		.argument("[command...]", "Command whose output to describe, such as unblocked or pr view")
 		.action((words: string[]) => {
-			const all = outputs(program);
+			const all = outputs(program).set("error", errorOutput);
 			if (words.length === 0) {
 				for (const name of all.keys()) print(name);
 				return;

@@ -20,17 +20,17 @@ import { ciPost } from "../ci/ci-post";
 import { fmt } from "../ci/fmt";
 import { gate } from "../ci/gate";
 import { hostProbe } from "../ci/probe";
-import { nativeOs, rootManifest, test as runTests } from "../ci/test";
+import { nativeOs, rootManifest, test as runTests, testOutput } from "../ci/test";
 import { git } from "../sys/git";
 import { cancelled, interrupts } from "../sys/interrupt";
 import { SERVER_URL } from "../telemetry/query";
 import { INGEST_TOKEN } from "../telemetry/tokens";
 import { gateTimeout, nonEmpty, positiveInteger } from "./arguments";
-import { type Cli, DOCS, UsageError } from "./cli";
+import { type Cli, DOCS, JsonOption, UsageError } from "./cli";
 
 /** Register `quest gate`. */
 export function registerGate(cli: Cli): void {
-	const { argv, outcome, print, program, settle, warn } = cli;
+	const { argv, print, program, settle, warn } = cli;
 	program
 		.command("gate")
 		.summary("Run a CPU-heavy command or admit an agent")
@@ -71,25 +71,24 @@ export function registerGate(cli: Cli): void {
 				}
 				const deps = processAdmission(process.env, warn);
 				const cancel = interrupts();
-				outcome.pending = admission
-					.admit(deps, cancel.signal, { tryOnly: options.try })
-					.then(
-						(admitted) => (admitted ? 0 : 3),
-						(error: unknown) => {
-							if (cancel.signal.aborted) return cancelled(cancel.signal);
-							warn(error instanceof Error ? error.message : String(error));
-							return 1;
-						},
-					)
-					.finally(cancel.close);
+				settle(
+					admission
+						.admit(deps, cancel.signal, { tryOnly: options.try })
+						.then(
+							(admitted) => (admitted ? 0 : 3),
+							(error: unknown) => {
+								if (cancel.signal.aborted) return cancelled(cancel.signal);
+								throw error;
+							},
+						)
+						.finally(cancel.close),
+					(code) => code,
+				);
 				return;
 			}
 			if (options.probe) throw new UsageError("--probe requires gate admit");
 			if (options.try) throw new UsageError("--try requires gate admit");
-			outcome.pending = gate([command, ...args], options).catch((error: unknown) => {
-				warn(error instanceof Error ? error.message : String(error));
-				return 1;
-			});
+			settle(gate([command, ...args], options), (code) => code);
 		});
 }
 
@@ -112,7 +111,7 @@ function envOption(value: string, previous: Map<string, Map<string, string>> = n
 
 /** Register `quest test`. */
 export function registerTest(cli: Cli): void {
-	const { out, outcome, program, root, warn } = cli;
+	const { out, program, root, settle } = cli;
 	program
 		.command("test")
 		.summary("Run the CI tests quest.toml declares that a change affects")
@@ -123,10 +122,10 @@ export function registerTest(cli: Cli): void {
 				"A cached test takes the pass recorded for the same inputs instead of running. Each task gets " +
 				"QUEST_TIER, QUEST_BASE (only with a diff), and, for a workspace task, QUEST_UNITS with " +
 				"QUEST_CARGO_PACKAGES or QUEST_BUN_FILTERS, which its command must honor.\n\n" +
-				"--query prints {include: [{task, os, tier, tags, after, nix, capabilities, caches}]} for a CI " +
-				"runner's matrix. --explain-key prints <unit> <part> <hash> lines to diff between hosts, and " +
+				"--json prints {include: [{task, os, tier, tags, after, nix, capabilities, caches}]} for a CI " +
+				"runner's matrix, whose fields `quest schema test` prints. --explain-key prints <unit> <part> <hash> lines to diff between hosts, and " +
 				"<unit> uncached <reason> for each reason a task is not cached. Exits 1 when a task fails or writes " +
-				"a malformed report.\n\n" +
+				"a malformed report, and 2 for invalid arguments.\n\n" +
 				`${DOCS}/ci.md\n` +
 				`${DOCS}/caching.md`,
 		)
@@ -138,10 +137,10 @@ export function registerTest(cli: Cli): void {
 				"Run exactly this crate or package instead of diffing; <task>:<name> narrows that task alone (repeatable)",
 			)
 				.argParser(unitOption)
-				.conflicts(["query", "unitsEmpty"]),
+				.conflicts(["json", "unitsEmpty"]),
 		)
 		.addOption(
-			new Option("--units-empty", "Select no workspace units and run nothing").conflicts(["all", "base", "query"]),
+			new Option("--units-empty", "Select no workspace units and run nothing").conflicts(["all", "base", "json"]),
 		)
 		.option(
 			"--only <task>",
@@ -158,7 +157,7 @@ export function registerTest(cli: Cli): void {
 		.addOption(
 			new Option("--env <task:NAME=VALUE>", "Set this variable in one task's process and cache key alone (repeatable)")
 				.argParser(envOption)
-				.conflicts("query"),
+				.conflicts("json"),
 		)
 		.option(
 			"--tag <tag>",
@@ -169,7 +168,7 @@ export function registerTest(cli: Cli): void {
 		.option("--base <ref>", "Diff against the merge base of HEAD and this ref")
 		.option(
 			"--os <os>",
-			`Pick tasks for ${HOST.join(", ")} (repeatable; default: this host's). Only --query accepts other operating systems`,
+			`Pick tasks for ${HOST.join(", ")} (repeatable; default: this host's). Only --json accepts other operating systems`,
 			(value: string, previous: Host[]) => {
 				if (!HOST.includes(value as Host)) throw new InvalidArgumentError(`expected one of ${HOST.join(", ")}`);
 				return [...previous, value as Host];
@@ -178,12 +177,12 @@ export function registerTest(cli: Cli): void {
 		)
 		.option("--fail-fast", "Stop every running task once one fails")
 		.option("--no-phases", "On a pr or gate run, start main-phase tasks without waiting for the fast phase")
-		.option("--query", "Print the picked tasks as JSON instead of running them")
+		.addOption(new JsonOption(testOutput, "Print the picked tasks as one JSON object instead of running them"))
 		.addOption(
 			new Option(
 				"--explain-key <task>",
 				"Print a hash of each part of this task's cache key instead of running it",
-			).conflicts(["query", "only", "skip", "tag", "unitsEmpty", "report", "cache"]),
+			).conflicts(["json", "only", "skip", "tag", "unitsEmpty", "report", "cache"]),
 		)
 		.option("--report <dir>", "Copy each task's JUnit XML and metrics into <dir>/<task>/")
 		.option("--no-cache", "Run every task, taking and recording no cached pass")
@@ -203,7 +202,7 @@ export function registerTest(cli: Cli): void {
 				os: Host[];
 				failFast?: boolean;
 				phases: boolean;
-				query?: boolean;
+				json?: boolean;
 				explainKey?: string;
 				report?: string;
 				cache: boolean;
@@ -221,33 +220,33 @@ export function registerTest(cli: Cli): void {
 						if (options[flag] !== undefined)
 							throw new UsageError(`--unit <name> cannot be used with --${flag}; --unit <task>:<name> can`);
 				}
-				outcome.pending = runTests(
-					{
-						root: root(),
-						tier: options.tier,
-						all: options.all ?? false,
-						units,
-						taskUnits,
-						environment: options.env,
-						only: options.only.length === 0 ? null : options.only,
-						skip: options.skip,
-						tags: options.tag.length === 0 ? null : [...new Set(options.tag)],
-						base: options.base,
-						os: options.os.length === 0 ? [nativeOs()] : [...new Set(options.os)],
-						failFast: options.failFast ?? false,
-						phases: options.phases,
-						query: options.query ?? false,
-						explainKey: options.explainKey,
-						report: options.report,
-						cache: options.cache,
-						localCache: options.localCache,
-						remoteCache: options.remoteCache,
-					},
-					{ stdout: out.stdout, stderr: out.stderr, env: process.env, now: Date.now, entry: out.entry },
-				).catch((error: unknown) => {
-					warn(error instanceof Error ? error.message : String(error));
-					return 1;
-				});
+				settle(
+					runTests(
+						{
+							root: root(),
+							tier: options.tier,
+							all: options.all ?? false,
+							units,
+							taskUnits,
+							environment: options.env,
+							only: options.only.length === 0 ? null : options.only,
+							skip: options.skip,
+							tags: options.tag.length === 0 ? null : [...new Set(options.tag)],
+							base: options.base,
+							os: options.os.length === 0 ? [nativeOs()] : [...new Set(options.os)],
+							failFast: options.failFast ?? false,
+							phases: options.phases,
+							json: options.json ?? false,
+							explainKey: options.explainKey,
+							report: options.report,
+							cache: options.cache,
+							localCache: options.localCache,
+							remoteCache: options.remoteCache,
+						},
+						{ stdout: out.stdout, stderr: out.stderr, env: process.env, now: Date.now, entry: out.entry },
+					),
+					(code) => code,
+				);
 			},
 		);
 }
@@ -297,7 +296,7 @@ export function registerChanged(cli: Cli): void {
 
 /** Register `quest fmt`. */
 export function registerFmt(cli: Cli): void {
-	const { outcome, program, root, warn } = cli;
+	const { outcome, program, root } = cli;
 	program
 		.command("fmt")
 		.summary("Format the repository in its dev shell")
@@ -309,18 +308,13 @@ export function registerFmt(cli: Cli): void {
 		)
 		.argument("[args...]", "Arguments for treefmt, or the [fmt] script")
 		.action((args: string[]) => {
-			try {
-				outcome.code = fmt(root(), args, process.env);
-			} catch (error) {
-				warn(error instanceof Error ? error.message : String(error));
-				outcome.code = 1;
-			}
+			outcome.code = fmt(root(), args, process.env);
 		});
 }
 
 /** Register `quest cache`. */
 export function registerCache(cli: Cli): void {
-	const { out, outcome, print, program, root, settle, warn } = cli;
+	const { out, print, program, root, settle, warn } = cli;
 	const cache = program.command("cache").summary("Serve task results or publish to Kixel Quest's Nix binary cache");
 	cache
 		.command("serve")
@@ -359,25 +353,21 @@ export function registerCache(cli: Cli): void {
 				`${DOCS}/caching.md#publish-to-the-nix-cache`,
 		)
 		.action((paths: string[]) => {
-			outcome.pending = cachePush(
-				root(),
-				{
-					env: process.env,
-					stderr: out.stderr,
-					fetch: (url, init) => fetch(url, init),
-					sleep: async (ms, signal) => void (await sleep(ms, undefined, { signal })),
-					now: Date.now,
-					nix: realNix,
-				},
-				paths,
-			).then(
+			settle(
+				cachePush(
+					root(),
+					{
+						env: process.env,
+						stderr: out.stderr,
+						fetch: (url, init) => fetch(url, init),
+						sleep: async (ms, signal) => void (await sleep(ms, undefined, { signal })),
+						now: Date.now,
+						nix: realNix,
+					},
+					paths,
+				),
 				(roots) => {
 					for (const path of roots) print(path);
-					return 0;
-				},
-				(error: unknown) => {
-					warn(error instanceof Error ? error.message : String(error));
-					return 1;
 				},
 			);
 		});

@@ -1,11 +1,10 @@
 // The `quest` command line: argument parsing and output around the core.
 
-import { InputError } from "@kixel-ai/quest-core";
 import { CommanderError } from "commander";
 import { registerContext, registerGuide, registerHook, registerSkill } from "./commands/agent";
 import { argumentBoundary } from "./commands/arguments";
 import { registerCache, registerChanged, registerCi, registerFmt, registerGate, registerTest } from "./commands/ci";
-import { type Cli, createCli, type Output, UsageError } from "./commands/cli";
+import { type Cli, createCli, type Output } from "./commands/cli";
 import { registerInit, registerSetup, registerUninstall, registerUpgrade } from "./commands/install";
 import {
 	registerIterate,
@@ -29,7 +28,7 @@ import {
 } from "./commands/quest";
 import { registerModels, registerReview } from "./commands/review";
 import { registerSchema } from "./commands/schema";
-import { registerImplementer, registerQuery, registerRecords, registerWriter } from "./commands/telemetry";
+import { registerImplementer, registerQuery, registerRecords } from "./commands/telemetry";
 import { heal } from "./quest/setup";
 
 /** Every command, in the order help lists them. */
@@ -55,7 +54,6 @@ export const COMMANDS: ((cli: Cli) => void)[] = [
 	registerPr,
 	registerModels,
 	registerImplementer,
-	registerWriter,
 	registerQuery,
 	registerCi,
 	registerRecords,
@@ -76,7 +74,7 @@ export const COMMANDS: ((cli: Cli) => void)[] = [
 /** Run the CLI with `argv` (arguments only, no executable). Returns the exit code. */
 export function main(argv: string[], out: Output): number | Promise<number> {
 	const cli = createCli(argv, out);
-	const { outcome, program, root, warn } = cli;
+	const { asJson, fail, outcome, program, root } = cli;
 	for (const register of COMMANDS) register(cli);
 
 	// Fresh clones and worktrees get the merge driver from whichever command runs first.
@@ -92,13 +90,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 	} catch (error) {
 		if (error instanceof CommanderError) {
 			// Help and version exit 0; any other parse failure is a usage error.
-			return error.exitCode === 0 ? 0 : 2;
+			if (error.exitCode === 0) return 0;
+			// Commander already printed it in words.
+			return asJson() ? fail(error) : 2;
 		}
-		if (error instanceof UsageError || error instanceof InputError) {
-			out.stderr(`error: ${error.message}\n`);
-			return 2;
-		}
-		warn(error instanceof Error ? error.message : String(error));
-		return 1;
+		return fail(error);
 	}
 }

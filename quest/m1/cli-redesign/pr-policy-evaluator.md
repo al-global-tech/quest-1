@@ -28,4 +28,3 @@ Implementation:
 ## Related
 
 - [Consolidate PR lifecycle under quest pr with session-bound holds](/quest/m1/cli-redesign/pr-lifecycle-and-session-holds.md) - exposes `quest pr land --auto`
-- [Add single-PR quest next, retire quest writer, and unify JSON and exit codes](/quest/m1/cli-redesign/next-single-pr-json-and-exit-codes.md) - calls `evaluatePr` on single-PR triage

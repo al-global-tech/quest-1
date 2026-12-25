@@ -18,7 +18,7 @@ Implementation:
 - **Agent hooks by harness (`packages/cli/src/quest/hooks/`)**:
   - Split `packages/cli/src/quest/hooks.ts` into shared hook primitives (`types.ts`, `dispatch.ts`) plus one module per harness (`claude.ts`, `codex.ts`, `agy.ts`) so edits to one harness's payload format or guard never collide with another harness.
 - **PR next-action evaluator by phase (`packages/cli/src/pr/next/`)**:
-  - Split `packages/cli/src/pr/next.ts` into cohesive phase modules (e.g., candidate/state collection, gate/review/decision classification, host routing, and rendering/JSON output), staying orthogonal to any policy changes in [pr-policy-evaluator.md](/quest/m1/cli-redesign/pr-policy-evaluator.md) and [next-single-pr-json-and-exit-codes.md](/quest/m1/cli-redesign/next-single-pr-json-and-exit-codes.md).
+  - Split `packages/cli/src/pr/next.ts` into cohesive phase modules (e.g., candidate/state collection, gate/review/decision classification, host routing, and rendering/JSON output), staying orthogonal to any policy changes in [pr-policy-evaluator.md](/quest/m1/cli-redesign/pr-policy-evaluator.md) and next-single-pr-json-and-exit-codes.md.
 - **Fake GitHub server by route domain (`packages/test-support/src/github/`)**:
   - Split `packages/test-support/src/github.ts` into `world.ts` (shared state types/store) plus per-domain route handler modules (`pulls.ts`, `checks.ts`, `reviews.ts`, `issues.ts`, `contents.ts`, `merges.ts`, `app.ts`) composed by `packages/test-support/src/github.ts` so its public `@kixel-ai/quest-test-support/github` export remains identical while PRs adding endpoints for different GitHub APIs never collide.
 - **Extract inline Nix checks from `flake.nix` (`nix/checks/`)**:
@@ -29,4 +29,3 @@ Implementation:
 ## Related
 
 - [Extract pure PR policy evaluator](/quest/m1/cli-redesign/pr-policy-evaluator.md) - touches PR next-action evaluation logic
-- [Consolidate next onto single-PR JSON and exit codes](/quest/m1/cli-redesign/next-single-pr-json-and-exit-codes.md) - touches `quest next` output and exit codes

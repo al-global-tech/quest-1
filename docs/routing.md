@@ -54,18 +54,22 @@ agy	gemini-4-neon	medium
 
 An iterate on a PR whose first armed writing session ran a writer A/B cohort
 that still runs tries that arm's entry first, even after the PR is resized:
-`quest next` lists it first, and `quest writer` prints it alone, followed by the arm and cohort. It reads the PR's
+`quest next` lists it first, and so does `quest models <size> --pr <pr>`, for an
+iterate sized by hand, ending its line in the arm and cohort:
+
+```sh
+quest models S --pr 128
+```
+
+With `--json` that entry alone has `arm` and `cohort`, and `--route` prints each
+entry's routing command with `--role iterating`. It reads the PR's
 sessions as Kixel Quest records them, through the visibility server's
 `/ingest/pr-state` with this host's ingest token, by the repository's GitHub ID, which it looks
 up on GitHub first (with `GH_TOKEN`, `GITHUB_TOKEN`, or `gh auth token`), so
-sessions recorded under a former name count.
+sessions recorded under a former name count. The arm's entry is the one at the
+cohort's enrollment size whatever `<size>` is, as after a resize. Without a running
+arm, or a record it can read, which it warns of, it prints the size's list.
 
-It prints the arm's entry at the cohort's enrollment size whatever `<size>` is,
-as after a resize. A PR Kixel Quest records no writer for, or whose
-writers ran no running arm, is an error, and the coordinator then runs
-`quest models <size>`.
-Plain output prints harness, model, effort, arm, and cohort, tab-separated,
-and `--json` prints one `{harness, model, effort, arm, cohort}` object.
 `quest models <size> --arm <arm> --cohort <cohort>` prints just an arm's entry
 in `quest models`' format, refusing an ended cohort. `quest review` still reviews the whole
 branch at the PR's size.
@@ -114,8 +118,8 @@ harness's hook `PATH`.
 
 Copy it rather than writing it: `quest next --json` gives each `dispatch_start`
 and `dispatch_iterate` entry its `routeCommand` with its `--role`, and `--arm` and
-`--cohort` on the first alone. `quest models <size> --route` prints the same for a
-review, or an iterate `quest next` did not list, without a role, so add its `--role`. When entries are skipped, name
+`--cohort` on the first alone. `quest models <size> --route` prints the same without a
+role, so add `--role` for a review; add `--pr <pr>` for an iterate `quest next` did not list. When entries are skipped, name
 each with `--passed`, which drops it and carries the flag, in rank order, to
 every entry below:
 
@@ -128,7 +132,7 @@ quest records route --size M --harness agy --model gemini-4-neon --effort high -
 `--harness` defaults to the calling session's, and naming another fails. The entry
 also goes in one flag, as `--entry <harness/model/effort>` or as `--json` with
 the object `quest models --json` or `quest next --json` prints, whose
-`routeCommand` is ignored: `--size`, `--role`, `--arm`, `--cohort`, and
+`routeCommand`, `arm`, and `cohort` are ignored: `--size`, `--role`, `--arm`, `--cohort`, and
 `--passed` stay flags.
 
 ```sh

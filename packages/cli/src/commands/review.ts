@@ -1,11 +1,14 @@
 // `quest review`, and the models it and a quest's writers run.
 
 import { readFileSync } from "node:fs";
-import { ASK_FIRST_GATES, InputError, type Routing, SIZES, type Size } from "@kixel-ai/quest-core";
-import { s } from "@kixel-ai/quest-protocol/schema";
+import { ARMS, ASK_FIRST_GATES, type PullRequest, type Routing, SIZES, type Size } from "@kixel-ai/quest-core";
+import { GitHub } from "@kixel-ai/quest-github/client";
+import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import { Argument, Option } from "commander";
 import { OWN_REVIEW, runsFromCheckout, runsFromHead } from "../ci/own-build";
-import { ReviewerUnavailableError, ReviewInputError, ReviewOutageError, skip } from "../review/errors";
+import { currentRepository } from "../pr/claims";
+import { iterateWriters } from "../pr/writers";
+import { skip } from "../review/errors";
 import { REVIEW_HARNESSES, type ReviewHarness } from "../review/harness";
 import { readiness, reviewerEntries, reviewersOutput } from "../review/host";
 import {
@@ -37,28 +40,18 @@ import { nextStep, roundLines } from "../review/report";
 import { review } from "../review/review";
 import { postedLevel } from "../review/size";
 import { flagged, round, type Started, tally, unneeded } from "../review/types";
-import { reviewedPull } from "../telemetry/pr-state";
+import { pullStates, reviewedPull } from "../telemetry/pr-state";
 import { passedEntry, type RouteOptions, routeLine } from "../telemetry/route-command";
 import { queue } from "../telemetry/send";
 import type { Fork } from "../telemetry/sessions";
 import { effortLevel } from "./arguments";
-import { type Cli, DOCS, JsonOption, UsageError } from "./cli";
-
-/** quest review's exit code for `error`: 2 for a usage error, 3 when no reviewer could run, else 1. */
-function reviewFailure({ out, warn }: Cli, error: unknown): number {
-	const outage = error instanceof ReviewerUnavailableError || error instanceof ReviewOutageError;
-	if (error instanceof ReviewInputError || error instanceof InputError || outage) {
-		out.stderr(`error: ${error.message}\n`);
-		return outage ? 3 : 2;
-	}
-	warn(error instanceof Error ? error.message : String(error));
-	return 1;
-}
+import { type Cli, DOCS, JsonOption, PR_ARGUMENT, UsageError } from "./cli";
 
 interface ModelsOptions {
 	role: ModelRole;
 	arm?: Arm;
 	cohort?: string;
+	pr?: string;
 	route?: boolean;
 	passed?: RouteOptions["passed"];
 	json?: boolean;
@@ -69,6 +62,9 @@ const modelsOutput = s.array(
 		...model.shape,
 		/** With `--route`, the command that records the entry's routing. */
 		routeCommand: s.optional(s.string()),
+		/** With `--pr`, the running writer A/B arm and cohort whose entry this is. */
+		arm: s.optional(s.enum(ARMS)),
+		cohort: s.optional(s.string()),
 	}),
 );
 
@@ -96,7 +92,14 @@ const reviewOutput = s.union(runOutput, reviewersOutput);
 
 /** Register `quest models`. */
 export function registerModels(cli: Cli): void {
-	const { print, printJson, program } = cli;
+	const { claimDependencies, print, printJson, program, pulls, settle, warn } = cli;
+	/** The entries an iterate of `size` on the PR `value` names runs, its running writer A/B arm's first. */
+	const iterating = async (value: string, size: Size) => {
+		const [pull] = (await pulls([value])) as [PullRequest];
+		const { id } = await currentRepository(new GitHub(claimDependencies().github()), pull);
+		const [state] = await pullStates([{ repositoryId: id, number: pull.number }], { env: process.env, fetch, warn });
+		return iterateWriters(size, state?.writers ?? null);
+	};
 	program
 		.command("models")
 		.summary("Print the harnesses, models, and efforts for a role and size, ranked")
@@ -106,6 +109,9 @@ export function registerModels(cli: Cli): void {
 				"can run reviews an XS or S PR; the first two review a larger one, a contributor's, or one that changes " +
 				"workflows, actions, or CODEOWNERS. --arm with --cohort prints a writer A/B arm's entry at the " +
 				"size its cohort enrolls, and refuses an ended cohort.\n\n" +
+				"--pr prints what an iterate of that PR runs: the size's code entries, after the entry of the writer A/B " +
+				"arm Kixel Quest records for the PR while its cohort runs, whose line ends in the arm and cohort. It needs a " +
+				"GitHub token, and warns and leaves the arm out when the PR's record cannot be read.\n\n" +
 				"Prints harness, model, and effort per line, tab-separated; `quest schema models` " +
 				"prints the fields of --json. --route prints each entry's `quest records route` command instead, for the " +
 				"brief of the session that runs it, or adds it to the JSON as routeCommand. Name each entry you skip " +
@@ -116,6 +122,7 @@ export function registerModels(cli: Cli): void {
 		.addOption(new Option("--role <role>", "Model list to print: code or review").choices(MODEL_ROLES).default("code"))
 		.addOption(new Option("--arm <arm>", "Print only this writer A/B arm's entry").choices(ARM_NAMES))
 		.option("--cohort <cohort>", "The writer A/B cohort of --arm")
+		.addOption(new Option("--pr <pr>", `Rank for an iterate of this PR: ${PR_ARGUMENT}`).conflicts(["arm", "cohort"]))
 		.option("--route", "Print the command that records each entry's routing")
 		.option(
 			"--passed <harness/model/effort=reason>",
@@ -132,45 +139,67 @@ export function registerModels(cli: Cli): void {
 				throw new UsageError("give --arm and --cohort together");
 			if (options.arm !== undefined && options.role !== "code")
 				throw new UsageError("--arm and --cohort apply only to --role code");
-			let entries: readonly Model[];
-			if (options.role === "review") {
-				entries = REVIEWS[size].models;
-			} else {
-				entries = WRITERS[size];
-				if (options.arm !== undefined) {
-					const entry = armEntry(options.arm, options.cohort!);
-					if (typeof entry === "string") throw new UsageError(entry);
-					entries = [entry];
-				}
-			}
-			if (options.route) {
-				const all = entries;
+			if (options.pr !== undefined && options.role !== "code") throw new UsageError("--pr applies only to --role code");
+			const show = (ranked: readonly Model[], led: { arm: Arm; cohort: string } | null) => {
+				const on = (list: readonly Routing["picked"][], entry: Routing["picked"]) =>
+					list.some((each) => sameEntry(each, entry));
+				const rank = (entry: Routing["picked"]) => ranked.findIndex((each) => sameEntry(each, entry));
 				// An arm's entry leads the list of the size its cohort enrolls, whether or not the size ranks it.
 				const arms = options.role === "code" ? Object.values(WRITER_MODELS).flatMap((each) => Object.values(each)) : [];
-				const rank = (entry: Routing["picked"]) => all.findIndex((each) => sameEntry(each, entry));
 				for (const entry of passed)
-					if (![...all, ...arms].some((each) => sameEntry(each, entry)))
+					if (!on([...ranked, ...arms], entry))
 						throw new UsageError(
 							`${entry.harness}/${entry.model}/${entry.effort} is not on the ${options.role} list at ${size}`,
 						);
-				entries = all.filter((entry) => !passed.some((each) => sameEntry(each, entry)));
 				const above = (entry: Model) =>
 					passed.filter((each) => rank(each) < rank(entry)).sort((a, b) => rank(a) - rank(b));
-				entries = entries.map((entry) => ({
-					...entry,
-					routeCommand: routeLine(size, entry, { arm, cohort, passed: above(entry) }),
-				}));
-			}
-			if (options.json) printJson(modelsOutput, entries);
-			else
-				for (const e of entries as readonly (Model & { routeCommand?: string })[])
-					print(e.routeCommand ?? [e.harness, e.model, e.effort].join("\t"));
+				const entries = ranked
+					.filter((entry) => !on(passed, entry))
+					.map((entry) => {
+						const armed = entry === ranked[0] ? led : null;
+						return {
+							...entry,
+							...(options.route && {
+								routeCommand: routeLine(size, entry, {
+									...armed,
+									passed: above(entry),
+									...(options.pr !== undefined && { role: "iterating" }),
+								}),
+							}),
+							...(options.pr !== undefined && armed),
+						};
+					});
+				if (options.json) return printJson(modelsOutput, entries);
+				for (const { harness, model, effort, arm, cohort, routeCommand } of entries as Infer<typeof modelsOutput>)
+					print(routeCommand ?? [harness, model, effort, ...(arm && cohort ? [arm, cohort] : [])].join("\t"));
+			};
+			if (options.pr !== undefined)
+				return settle(iterating(options.pr, size), ({ arm, cohort, models }) =>
+					show(models, arm !== null && cohort !== null ? { arm, cohort } : null),
+				);
+			if (arm === undefined) return show(options.role === "review" ? REVIEWS[size].models : WRITERS[size], null);
+			const entry = armEntry(arm, cohort!);
+			if (typeof entry === "string") throw new UsageError(entry);
+			show([entry], { arm, cohort: cohort! });
 		});
 }
 
 /** Register `quest review`. */
 export function registerReview(cli: Cli): void {
-	const { claimDependencies, flushRecords, out, outcome, postingDeps, print, printJson, program, root, warn } = cli;
+	const {
+		asJson,
+		claimDependencies,
+		fail,
+		flushRecords,
+		out,
+		postingDeps,
+		print,
+		printJson,
+		program,
+		root,
+		settle,
+		warn,
+	} = cli;
 	program
 		.command("review")
 		.summary("Have the models its size seats review the committed branch, read-only")
@@ -252,21 +281,15 @@ export function registerReview(cli: Cli): void {
 					const read = ["reviewers", "json"];
 					if (Object.entries(options).some(([name, value]) => value !== undefined && !read.includes(name)))
 						throw new UsageError("--reviewers runs no reviewer, so it takes only --json");
-					outcome.pending = readiness(process.env).then(
-						(harnesses) => {
-							const reviewers = reviewerEntries();
-							if (options.json) printJson(reviewersOutput, { reviewers, harnesses });
-							else {
-								for (const e of reviewers) print(`reviewer ${e.harness} ${e.model} ${e.effort}`);
-								for (const h of harnesses)
-									print(
-										`harness ${h.harness} ${h.state}${h.state === "ready" ? "" : ` ${h.error.replace(/\s+/g, " ").trim()}`}`,
-									);
-							}
-							return 0;
-						},
-						(error) => reviewFailure(cli, error),
-					);
+					settle(readiness(process.env), (harnesses) => {
+						const reviewers = reviewerEntries();
+						if (options.json) return printJson(reviewersOutput, { reviewers, harnesses });
+						for (const e of reviewers) print(`reviewer ${e.harness} ${e.model} ${e.effort}`);
+						for (const h of harnesses)
+							print(
+								`harness ${h.harness} ${h.state}${h.state === "ready" ? "" : ` ${h.error.replace(/\s+/g, " ").trim()}`}`,
+							);
+					});
 					return;
 				}
 				const accept = options.accept?.replace(/\s+/g, " ").trim();
@@ -342,7 +365,11 @@ export function registerReview(cli: Cli): void {
 					);
 					return { reviewed, own, github };
 				};
-				outcome.pending = run().then(
+				settle(
+					run().catch((error: unknown) => {
+						queueStarted(null);
+						throw error;
+					}),
 					async ({ reviewed, own, github }) => {
 						const { rounds, tallies, skipped } = reviewed;
 						// The rounds are saved in their sessions either way, so their report prints before a failed record.
@@ -409,16 +436,23 @@ export function registerReview(cli: Cli): void {
 								);
 							print(next);
 						}
-						if (failure === undefined)
-							return (status !== undefined && "refused" in status) || (accepted && !attested) ? 1 : 0;
-						warn(
-							`the round finished, but recording it failed: ${failure instanceof Error ? failure.message : String(failure)}`,
-						);
+						if (failure !== undefined)
+							return fail(
+								new Error(
+									`the round finished, but recording it failed: ${failure instanceof Error ? failure.message : String(failure)}`,
+									{ cause: failure },
+								),
+								"stdout has the finished round, which is saved but not recorded on the PR",
+							);
+						const refused = status !== undefined && "refused" in status ? status.refused : undefined;
+						if (refused === undefined && (!accepted || attested)) return 0;
+						// Plain output's record line already says so.
+						if (asJson())
+							fail(
+								new Error(refused === undefined ? next : `the review status was refused: ${refused}`),
+								"stdout has the finished round",
+							);
 						return 1;
-					},
-					(error) => {
-						queueStarted(null);
-						return reviewFailure(cli, error);
 					},
 				);
 			},

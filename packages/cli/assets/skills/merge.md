@@ -5,7 +5,7 @@ guide: PR hygiene, Deletion, Contributors, Summaries, Questions
 
 Requires write access to the PR's base repository; stop if lacking it. Run inline (never a subagent). Never fix, push, or wait on GitHub; hand work to `/quest-iterate`. Release any hold you hold first (`quest release <pr> <token>`).
 
-1. **Inspect**: find the PR (arg or current branch) in `quest next --json`, run from its base repository.
+1. **Inspect**: run `quest next <pr> --json` (arg or current branch's PR) from its base repository; its `status` is the PR's `quest status`.
 2. **Check landability** by its `action`:
    - `merge_candidate`: settle each `judge` question, asking the user about any their pick does not cover.
    - `ask_human`: go on only if the user's pick answers every one of its `reasons`, never for a lock, a failed security pass, or an open `## Waiting` or `AFK (unsure)` item.

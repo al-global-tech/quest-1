@@ -145,6 +145,7 @@ function facts(given: Partial<NextFacts> = {}): NextFacts {
 		host: { os: "linux", arch: "x86_64", nix: true },
 		afk: false,
 		rotation: [],
+		only: null,
 		...given,
 	};
 }
@@ -1303,6 +1304,28 @@ test("plain output keeps one line per action", () => {
 	expect(nextLine(item!)).toBe("dispatch_iterate\thttps://github.com/o/r/pull/1\tfailed_checks (a\\nb)\t-");
 });
 
+test("PRs asked for by name get the same actions, with their status, and nothing else", () => {
+	const states = [
+		pull({ branch: "quest/m0/a", mergeable: "conflicting" }, 1),
+		pull({ branch: "feat/x" }, 2),
+		pull({ sweep: { idleReason: "held", draft: true }, branch: "quest/m0/b" }, 3),
+	].map((state, i) =>
+		i === 2 ? { ...state, shown: state.status!, status: null } : { ...state, shown: state.status! },
+	);
+	const docs = tree({ "a.md": "\n## Hosts\n\n- macos\n", "b.md": "", "c.md": "" });
+	const all = plan(facts({ docs, pulls: states.map(({ shown: _, ...state }) => state) }));
+	const named = plan(facts({ docs, pulls: states, only: [1, 3], rotation: [{ code: "runaway", detail: null }] }));
+	expect(all.some(({ action }) => action === "dispatch_start")).toBe(true);
+	expect(named.map(({ pr, quest, action }) => [pr, quest, action])).toEqual([
+		["https://github.com/o/r/pull/1", "quest/m0/a.md", "dispatch_iterate"],
+		["https://github.com/o/r/pull/3", "quest/m0/b.md", "wait"],
+	]);
+	for (const { status, ...item } of named) {
+		expect(status).toEqual(states.find(({ sweep }) => sweep.url === item.pr)!.shown);
+		expect(all.find(({ pr }) => pr === item.pr)).toMatchObject(item);
+	}
+});
+
 test("gather reads a status only for PRs the sweep leaves open, and the base's own workflows and rules", async () => {
 	const repo = Tree.committed();
 	const base = commit(repo.path, {
@@ -1374,7 +1397,7 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 			repo.path,
 			up,
 			{ base, branches: new Map(), docs },
-			{ afk: false, today: TODAY, now: Date.parse(LATER), rotation: [], host: facts().host },
+			{ afk: false, today: TODAY, now: Date.parse(LATER), rotation: [], host: facts().host, only: null },
 			{
 				reader: async () => client,
 				warn: (line: string) => warnings.push(line),
@@ -1420,12 +1443,85 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 	expect(found.pulls[3]!.waits).toMatchObject([{ party: "o/r", evidence: [{ kind: "pr-merged", ref: "o/r#9" }] }]);
 	expect(found.waiting.map(({ path, pr }) => [path, pr])).toEqual([["quest/m0/out.md", null]]);
 	expect(found).toMatchObject({ repository: "o/r", viewer: "writer", push: true });
+	// Asked for by name, it reads those PRs, the statuses the sweep settles included, and no quest's waits or claims.
+	const sweep = spyOn(files, "openPullFiles").mockClear();
+	const holders = spyOn(github, "held").mockClear();
+	const reads: number[][] = [];
+	const parking = {
+		...open[0]!,
+		number: 6,
+		url: "https://github.com/o/r/pull/6",
+		branch: "quest-park/m0-out-8",
+		body: `Supersedes: #8 (head ${HEAD})`,
+	};
+	const draft = { ...open[3]!, number: 8, url: "https://github.com/o/r/pull/8", branch: "quest/m0/out" };
+	const listed = [...open, parking, draft];
+	spyOn(files, "namedPullFiles").mockImplementation(async (_github, _repository, numbers) => {
+		reads.push([...numbers]);
+		return numbers
+			.filter((number) => listed.some((each) => each.number === number))
+			.map((number) => sweeps[number - 1] ?? pull({}, number).sweep);
+	});
+	spyOn(github, "namedPullRequests").mockImplementation(async (_github, _repository, numbers) =>
+		listed.filter(({ number }) => numbers.includes(number)),
+	);
+	const between = spyOn(github, "pullsBetween").mockImplementation(async () => [6]);
+	const naming = async (...numbers: number[]) => {
+		asked.length = 0;
+		reads.length = 0;
+		warnings.length = 0;
+		return gather(
+			repo.path,
+			up,
+			{ base, branches: new Map(), docs },
+			{
+				afk: false,
+				today: TODAY,
+				now: Date.parse(LATER),
+				rotation: [],
+				host: facts().host,
+				only: numbers.map((number) => ({ owner: "O", repo: "r", number })),
+			},
+			{
+				reader: async () => client,
+				warn: (line: string) => warnings.push(line),
+				env: { XDG_CONFIG_HOME: tempDir() },
+			} as never,
+		);
+	};
+	const one = await naming(1, 3, 5, 1);
+	expect(reads).toEqual([[1, 3, 5]]);
+	expect(asked).toEqual([1, 3]);
+	expect(one.pulls.map(({ sweep, status, shown }) => [sweep.number, status !== null, shown !== undefined])).toEqual([
+		[1, true, true],
+		[3, false, true],
+	]);
+	expect(warnings).toEqual(["https://github.com/o/r/pull/5 is not open"]);
+	expect(one).toMatchObject({ only: [1, 3, 5], docs, claims: [], waiting: [] });
+	expect(sweep).not.toHaveBeenCalled();
+	expect(holders).not.toHaveBeenCalled();
+	// A parking PR and the draft it parks each bring the other in, since either decides the other's action.
+	expect((await naming(6)).pulls.map(({ sweep }) => sweep.number)).toEqual([6, 8]);
+	expect(between).not.toHaveBeenCalled();
+	expect((await naming(8)).pulls.map(({ sweep }) => sweep.number)).toEqual([8, 6]);
+	expect(between.mock.calls[0]!.slice(1)).toEqual([repository, "quest-park/", "-8"]);
+	await expect(
+		gather(
+			repo.path,
+			up,
+			{ base, branches: new Map(), docs },
+			{ only: [{ owner: "x", repo: "r", number: 1 }] } as never,
+			{
+				reader: async () => client,
+			} as never,
+		),
+	).rejects.toThrow("x/r#1 is not in o/r");
 	await expect(
 		gather(
 			repo.path,
 			{ ...up, github: null },
 			{ base, branches: new Map(), docs },
-			{ afk: false, today: TODAY, now: 0, rotation: [], host: facts().host },
+			{ afk: false, today: TODAY, now: 0, rotation: [], host: facts().host, only: null },
 			{} as never,
 		),
 	).rejects.toThrow("not on GitHub");
