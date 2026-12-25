@@ -3,7 +3,7 @@ description: Use when a reviewed PR is picked to land, to check readiness and qu
 guide: PR hygiene, Deletion, Contributors, Summaries, Questions
 ---
 
-Requires write access to the PR's base repository; stop if lacking it. Run inline (never a subagent). Never fix, push, or wait on GitHub; hand work to `/quest-iterate`.
+Requires write access to the PR's base repository; stop if lacking it. Run inline (never a subagent). Never fix, push, or wait on GitHub; hand work to `/quest-iterate`. Release any hold you hold first (`quest pr release <pr>`), since `quest next` checks nothing past one.
 
 1. **Inspect**: find the PR (arg or current branch) in `quest next --json`, run from its base repository.
 2. **Check landability** by its `action`:

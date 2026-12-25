@@ -112,7 +112,12 @@ export async function take(
 		return await claim(labels, snapshot, kept?.token === null ? kept : null, options, deps);
 	} catch (error) {
 		// Any other failure may have added the label, so its record stays for a retry to finish the take.
-		if (error instanceof Refusal) record?.drop();
+		if (error instanceof Refusal) {
+			// An interrupted takeover left its claim, and without this record nobody could tell that it was abandoned.
+			const voided = kept?.nonce ? snapshot.events.find(({ id }) => id === kept.after) : undefined;
+			if (voided) await labels.withdraw(`${takeoverOf(voided.id)}.${kept!.nonce}`, voided.time);
+			record?.drop();
+		}
 		throw error;
 	}
 }

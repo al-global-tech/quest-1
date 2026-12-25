@@ -1030,6 +1030,24 @@ describe("sharing one account", () => {
 		expect(record.hold).toMatchObject({ token: "LabeledEvent_1" });
 	});
 
+	test("a takeover interrupted after its claim blocks no later one once its session gives up", async () => {
+		const pull = new FakePull();
+		pull.label("quest:active");
+		const ended: HoldEnds = async (holds) => holds.map(() => ({ ended: session }));
+		const record = memory();
+		pull.before.removeLabelsFromLabelable = () => {
+			throw new Error("GitHub fell over");
+		};
+		await expect(take(PR, null, pull.deps(), { record, ended })).rejects.toThrow();
+		expect(nonces(pull)).toHaveLength(1);
+		pull.before = {};
+
+		expect(await refused(take(PR, null, pull.deps(), { record }))).toContain("held by quest:active");
+		expect(nonces(pull)).toEqual([]);
+		expect(record.hold).toBeNull();
+		expect((await take(PR, null, pull.deps(), { record: memory(), ended }))!.token).toBe("LabeledEvent_2");
+	});
+
 	test("a stale record is dropped, and the PR taken afresh", async () => {
 		const pull = new FakePull();
 		const record = memory();

@@ -273,7 +273,7 @@ that commit instead of the base, which may have moved on, so merge the base
 before continuing. Its PR links the parked one, and the `parked/*` branch is
 deleted once the PR is open. It refuses when the branch is not at the commit the
 line names, and starts from the base with a warning when the branch is gone.
-`--release` puts the branch back first. Deleting a parked quest leaves its
+`--abort` puts the branch back first. Deleting a parked quest leaves its
 branch for you to delete.
 
 `--base <branch>` builds the claim commit on that upstream branch instead, such
@@ -288,15 +288,15 @@ GitHub deletes the quest's branch, and lands it only after that PR merges.
 quest start --base stable quest/m2/port-fix.md
 ```
 
-`--release` deletes the branch, with a lease on its tip, and closes its PR, but
+`--abort` deletes the branch, with a lease on its tip, and closes its PR, but
 only while the tip is still an empty commit on the branch its open PR targets
 (the `--base` branch when given, else the default branch), or on the parked commit it resumed. Once work is on the branch, hand
 the draft back instead: a `## Waiting` section in its body marks it as
-waiting on the maintainer. After a release that stopped partway, run it again:
+waiting on the maintainer. After an abort that stopped partway, run it again:
 with the branch already gone, it closes the claim's draft PR.
 
 When the checkout fails, the claim stands and is still recorded as the
-session's. The error names the PR and how to continue or release it.
+session's. The error names the PR and how to continue or abort it.
 
 `quest start` uses Git worktrees and initializes submodules recursively in a
 new checkout. At the expected path, it reuses a detached checkout of the
