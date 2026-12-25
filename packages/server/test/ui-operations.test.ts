@@ -1,12 +1,8 @@
 // The host, cache and ingestion panels.
 
 import { expect, test } from "bun:test";
-import {
-	HOST_METRICS_LIMITS,
-	type HostGateRun,
-	type HostMetricsUpload,
-	TASK_CACHE_EVENTS_LIMIT,
-} from "@kixel-ai/quest-core";
+import { HOST_METRICS_LIMITS, type HostGateRun, type HostMetricsUpload } from "@kixel-ai/quest-core/host-metrics";
+import { TASK_CACHE_EVENTS_LIMIT } from "@kixel-ai/quest-protocol/task-cache";
 import { pages } from "../dashboards/pages";
 import { STALE_MINUTES } from "../src/health";
 import { exec, insert, rows } from "../src/shared/clickhouse";
@@ -24,7 +20,7 @@ import {
 	server,
 } from "./panels";
 import { admit, breakage, DAY, iso, repositoryId, reviewRun, session } from "./seed";
-import { CANONICAL } from "./wire";
+import { canonical as hostMetrics } from "./wire/host-metrics";
 
 servePanels();
 
@@ -1174,7 +1170,7 @@ test("v_cache_repeats lists each run of a digest another host passed by its look
 test("an Antigravity caller's gate runs and admission waits are accepted and stored", async () => {
 	const now = Date.now();
 	const caller = { harness: "agy" as const, session: "5d3c2b1a-6f7e-4d8c-9b0a-1f2e3d4c5b6a" };
-	const [sample] = CANONICAL["host-metrics"];
+	const [sample] = hostMetrics;
 	const span = { start: iso(now - 60_000), end: iso(now - 30_000) };
 	const upload: HostMetricsUpload = {
 		...sample,

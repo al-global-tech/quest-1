@@ -2,7 +2,7 @@
 
 import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { PullRequest, Repository } from "@kixel-ai/quest-core";
+import type { PullRequest, Repository } from "@kixel-ai/quest-core/forge";
 import {
 	type GitHubDependencies,
 	type GitHubReadDependencies,

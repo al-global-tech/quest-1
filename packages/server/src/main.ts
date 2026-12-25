@@ -26,9 +26,11 @@
 //   disabled without a QUEST_QUEUE_SENDER, since only a queue sender may post one
 // - HOST, PORT: where to listen (default 127.0.0.1:8080)
 
-import { INGEST, QUERY_PATH } from "@kixel-ai/quest-core";
+import { INGEST } from "@kixel-ai/quest-protocol/ingest";
+import { QUERY_PATH } from "@kixel-ai/quest-protocol/query";
 import { dashboard } from "../dashboards/server";
 import { access, type Verify } from "./access";
+import type { IngestConfig } from "./admission";
 import { ingestTokens, queueSenders, tokenDigests } from "./auth";
 import { lookups } from "./culprits";
 import {
@@ -40,7 +42,7 @@ import {
 	STALE_MINUTES,
 	staleMinutes,
 } from "./health";
-import { handleIngest, type IngestConfig, isIngest } from "./ingest";
+import { handleIngest, isIngest } from "./ingest";
 import { DATABASE, migrate, READONLY_USER } from "./migrate";
 import { verifier } from "./oidc";
 import { handleQuery, type QueryConfig } from "./query";

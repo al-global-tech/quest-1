@@ -1,6 +1,8 @@
 // The writer A/B arm a PR's iterates run on, as Kixel Quest records its writing sessions.
 
-import type { Arm, PullWriterState, Size } from "@kixel-ai/quest-core";
+import type { Size } from "@kixel-ai/quest-core/doc";
+import type { Arm } from "@kixel-ai/quest-core/record";
+import type { PullWriterState } from "@kixel-ai/quest-protocol/pr-state";
 import { armEntry, type Model, sameEntry, WRITERS } from "../review/models";
 
 /**

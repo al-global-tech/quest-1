@@ -1,7 +1,7 @@
 // What a failed command reports: its exit code, and with `--json` the one-line object on stderr that `quest schema
 // error` describes.
 
-import { InputError, Refusal } from "@kixel-ai/quest-core";
+import { InputError, Refusal } from "@kixel-ai/quest-core/forge";
 import {
 	type CredentialSource,
 	GitHubGraphQLError,

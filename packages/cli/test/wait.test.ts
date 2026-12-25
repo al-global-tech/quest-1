@@ -2,7 +2,7 @@ import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { InputError } from "@kixel-ai/quest-core";
+import { InputError } from "@kixel-ai/quest-core/forge";
 import { reading } from "@kixel-ai/quest-github/client";
 import { pin } from "@kixel-ai/quest-github/land";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";

@@ -9,8 +9,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { createZstdCompress } from "node:zlib";
-
-import { InputError } from "@kixel-ai/quest-core";
+import { InputError } from "@kixel-ai/quest-core/forge";
 import { OIDC_AUDIENCE } from "@kixel-ai/quest-protocol/oidc";
 import { git } from "../sys/git";
 import { actionsToken, noTokenRequest, tokenRequest } from "../telemetry/actions-token";

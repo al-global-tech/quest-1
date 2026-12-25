@@ -3,7 +3,9 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
-import { FINDERS, type Finder, InputError, QUERY_FORMATS, type QueryFormat } from "@kixel-ai/quest-core";
+import { FINDERS, type Finder } from "@kixel-ai/quest-core/breakage";
+import { InputError } from "@kixel-ai/quest-core/forge";
+import { QUERY_FORMATS, type QueryFormat } from "@kixel-ai/quest-protocol/query";
 import { Option } from "commander";
 import { readWaits } from "../pr/waits";
 import { lockFile } from "../sys/lock";

@@ -3,8 +3,7 @@
 import { afterEach, expect, mock, setSystemTime, spyOn, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-
-import { InputError, Refusal } from "@kixel-ai/quest-core";
+import { InputError, Refusal } from "@kixel-ai/quest-core/forge";
 import { GitHubGraphQLError, GitHubHttpError, GitHubOutage, GitHubRateLimitError } from "@kixel-ai/quest-github/client";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
 import { createCli, UsageError } from "../src/commands/cli";
