@@ -199,7 +199,7 @@ export class Dependabot {
 				pr,
 				{
 					sha: head,
-					unpicked: true,
+					auto: true,
 					base: action.base,
 					check,
 					requesting: async () => {
