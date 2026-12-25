@@ -393,7 +393,7 @@ export interface LandRequest {
 	method?: Method;
 	/** Merge at once on an ungated base with auto-merge disabled. */
 	direct?: boolean;
-	/** No person picked it, so refuse a PR that carries {@link AWAITING_PICK_LABEL}; a person's pick removes that label. */
+	/** No person picked it, so refuse a PR with a `## Waiting` section or {@link AWAITING_PICK_LABEL}; a person's pick removes that label. */
 	unpicked?: boolean;
 	check: LandingCheck;
 	/** The hold the calling session has, which landing gives up once nothing else refuses. */
@@ -429,6 +429,10 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 		if (unpicked && snapshot.awaitingPick)
 			throw new Refusal(
 				`${snapshot.url} is labeled ${AWAITING_PICK_LABEL} since quest pr ready dropped its ## Waiting section, so a person picks it with quest pr land, without --auto, or removes the label`,
+			);
+		if (unpicked && handedBack(snapshot.body))
+			throw new Refusal(
+				`${snapshot.url} still has a ## Waiting section; run quest pr ready ${snapshot.url} once it is settled, or a person picks it with quest pr land, without --auto`,
 			);
 	};
 	const snapshot = await labels.read();

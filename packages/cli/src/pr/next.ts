@@ -646,6 +646,13 @@ function classify(state: PullState, facts: NextFacts, tracked: boolean): Verdict
 	}
 	if (status.mergeable !== "mergeable")
 		return { action: "wait", reasons: [reason("mergeability_unknown", "run quest next again")] };
+	// Every item is checked off, but only `quest pr ready` drops the section and leaves the PR for a pick.
+	if (handedBack(body))
+		return {
+			action: "dispatch_review",
+			reasons: [reason("cleared_wait", "quest pr ready drops the settled ## Waiting")],
+			judge: untracked,
+		};
 	// Only a person's pick lands these, and whoever picks still settles every gate a candidate leaves to judge.
 	const picks = [
 		...(state.optOut === null ? [] : [reason("auto_merge_off", state.optOut)]),

@@ -1055,13 +1055,14 @@ describe("sharing one account", () => {
 			const pull = new FakePull();
 			const abandoned = seed % 2 === 0;
 			if (abandoned) pull.comment(holdClaim(`${pull.label("quest:active")}.gone`));
-			const waiting: (() => void)[] = [];
-			/** Each session's requests reach GitHub one at a time, in an order the seed picks. */
-			const deps = () => {
+			const waiting: { name: string; go: () => void }[] = [];
+			const turn = (name: string) => new Promise<void>((go) => waiting.push({ name, go }));
+			/** Requests reach GitHub one at a time, in an order the seed picks, but for when a session's parallel ones arrive. */
+			const deps = (name: string) => {
 				const own = pull.deps();
 				const { fetch } = own;
 				own.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-					await new Promise<void>((go) => waiting.push(go));
+					await turn(name);
 					return fetch(input, init);
 				}) as typeof globalThis.fetch;
 				return own;
@@ -1072,8 +1073,8 @@ describe("sharing one account", () => {
 			const holding = new Set<string>();
 			let wins = 0;
 			const work = async (name: string) => {
-				const own = deps();
-				for (let step = random(4) * 8; step > 0; step--) await new Promise<void>((go) => waiting.push(go));
+				const own = deps(name);
+				for (let step = random(4) * 8; step > 0; step--) await turn(name);
 				const hold = await take(PR, null, own, abandoned ? { ended: gone } : {}).catch((error: unknown) => {
 					if (!(error instanceof Refusal)) throw error;
 					return null;
@@ -1083,19 +1084,23 @@ describe("sharing one account", () => {
 				holding.add(name);
 				expect([...holding]).toEqual([name]);
 				for (let step = random(6); step > 0; step--) {
-					await new Promise<void>((go) => waiting.push(go));
+					await turn(name);
 					expect(pull.labels).toEqual(["quest:active"]);
 					expect(pull.events.at(-1)!.id).toBe(hold.token);
 				}
 				holding.delete(name);
 				await release(PR, hold.token, own);
 			};
-			let running = 3;
-			const sessions = Promise.all(["a", "b", "c"].map((name) => work(name).finally(() => running--)));
+			const running = new Set(["a", "b", "c"]);
+			const sessions = Promise.all([...running].map((name) => work(name).finally(() => running.delete(name))));
 			sessions.catch(() => {});
-			while (running > 0) {
+			while (running.size > 0) {
 				await new Promise((go) => setImmediate(go));
-				waiting.splice(random(Math.max(1, waiting.length)), 1)[0]?.();
+				// Picking before every session has a request in would let this host's speed decide who gets ahead.
+				if (running.size === 0 || [...running].some((name) => !waiting.some((request) => request.name === name)))
+					continue;
+				waiting.sort((a, b) => a.name.localeCompare(b.name));
+				waiting.splice(random(waiting.length), 1)[0]!.go();
 			}
 			await sessions;
 			expect(pull.comments).toEqual([]);
@@ -1344,6 +1349,15 @@ describe("ready", () => {
 			expect(await unpicked()).toMatchObject({ outcome: "armed" });
 		},
 	);
+
+	test("a checked-off ## Waiting section still needs a person's pick, before quest pr ready labels it", async () => {
+		const pull = new FakePull();
+		pull.body = "Summary.\n\n## Waiting\n\n- [x] Pick one.";
+		const request = { sha: pull.head, check: clean };
+		expect(await refused(land(PR, { ...request, unpicked: true }, pull.deps()))).toContain("## Waiting");
+		expect(pull.autoMerge).toBeNull();
+		expect(await land(PR, request, pull.deps())).toMatchObject({ outcome: "armed" });
+	});
 
 	test("quest pr land removes quest:awaiting-pick once it lands the PR, and only warns when it cannot", async () => {
 		for (const fails of [false, true]) {
