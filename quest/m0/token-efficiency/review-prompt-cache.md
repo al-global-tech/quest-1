@@ -29,4 +29,3 @@ Implementation:
 ## Related
 
 - [Cut shipped agent prose by about two thirds and encode its rules in the CLI](/quest/m1/cut-shipped-agent-prose.md) - trims `REVIEW.md` length loaded in this prefix
-- [Split quest review subcommands, fix exit codes, and decouple engine from recorder](/quest/m1/cli-redesign/review-subcommands-and-engine-split.md) - refactors `review.ts` and `report.ts`

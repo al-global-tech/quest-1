@@ -17,7 +17,7 @@ Default to making decisions instead of blocking on user input so work keeps adva
   - Hold ready (unmerged) any PR hitting an `Ask first` so `/quest-back` can relitigate before landing.
 - **Hard gates (always wait for the user, never auto-decide or auto-merge)**:
   - Decisions `quest review` flagged: leave them in `## Review`, never `## Waiting`.
-  - Accepting `quest review` findings (`--accept`), disputed `Security pass:` findings, and a second review lock: never set `QUEST_USER_ASKED=1`; return the PR to draft with the choice as a `Maintainer (action):` item in `## Waiting`, since a plain `Maintainer:` one comes back marked `decide`.
+  - Accepting findings (`quest review accept`), disputed `Security pass:` findings, and a second review lock: never pass `--user-asked` or set `QUEST_USER_ASKED=1`; return the PR to draft with the choice as a `Maintainer (action):` item in `## Waiting`, since a plain `Maintainer:` one comes back marked `decide`.
   - Non-bot external/non-writer PRs lacking a maintainer takeover pick and live `security-pass clear` (read-only security review per Contributors is still allowed), another person's stale claim/hold takeover, and closing or commenting externally on external/unconfirmed-author `/quest-import` issues (triaging and drafting a held ready `Plan`/`Fix` PR marked `AFK (unsure):` is still allowed).
   - Release PRs (e.g. `release-plz`), irreversible or destructive external actions, and posting outside authorized orgs.
   - Closing PRs (including untracked PRs' triage pick) and closing issues `/quest-import` would ask about; leave them open and queue them.

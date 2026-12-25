@@ -4,6 +4,7 @@ import {
 	ASK_FIRST_GATES,
 	type AskFirst,
 	type FindingOutcome,
+	type FindingRef,
 	type Routing,
 	SEATS,
 	SIZES,
@@ -14,6 +15,8 @@ import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import type { recorded } from "../telemetry/models-record";
 import type { Skip } from "./errors";
 import { REVIEW_HARNESSES, type ReviewHarness } from "./harness";
+import type { Copy } from "./outcomes";
+import type { State } from "./state";
 
 export const SEVERITIES = ["high", "medium", "low"] as const;
 
@@ -50,7 +53,7 @@ const finding = s.object({
 export type Finding = Infer<typeof finding>;
 
 const { file, line, title, body } = finding.shape;
-const decision = s.object({ file, line, title, body });
+export const decision = s.object({ file, line, title, body });
 
 /**
  * A consequential choice the change makes that no one asked for, which a reviewer flags for the maintainer's pick: no
@@ -161,7 +164,7 @@ export type Verdict = Pick<
 type BaseOptions = { base?: string; fetched?: false } | { base: string; fetched: true };
 
 export type ReviewOptions = BaseOptions & {
-	/** The open PR selected by --pr, independent of the checkout's branch. */
+	/** The open PR the command named, independent of the checkout's branch. */
 	selected?: { ref: string; head: string; branch: string; number: number };
 	/** The checkout to review. */
 	root: string;
@@ -180,7 +183,7 @@ export type ReviewOptions = BaseOptions & {
 	 * one or its upstream; required on a detached `HEAD`.
 	 */
 	branch?: string;
-	/** Stops the reviewer CLI, failing the round; the session keeps its earlier rounds. */
+	/** Stops the run, its fetches and reviewer CLIs included; the session keeps its earlier rounds. */
 	signal?: AbortSignal;
 	/**
 	 * The round is a PR's own build judging itself, which records nothing, so its sessions and findings
@@ -228,6 +231,8 @@ export interface ReviewDependencies {
 	 * reviewer. It says for itself anything the person must hear, and must not throw, so a round never fails on it.
 	 */
 	queue(session: Started): void;
+	/** Tells the person why the run waits, as while another review of the same branch runs. */
+	warn?(text: string): void;
 }
 
 /**
@@ -279,8 +284,10 @@ export const unneeded = s.object({ harness: s.string(), model: s.string(), effor
 /** The reviewer of a level's second seat that a run did not need; see `sparable`. */
 export type Unneeded = Infer<typeof unneeded>;
 
-/** What a run of `quest review` gives: each reviewer's round, every tally on the branch, and the run's first. */
-export interface Reviewed {
+/** What a run of `quest review` gives: each reviewer's round, every tally on the branch, and the state to save. */
+export type ReviewResult = Readonly<ReviewFields>;
+
+interface ReviewFields {
 	/** The level requires a seat absent from this run. */
 	partial?: true;
 	/** The seat that did not run since its own last round still covers the change's files. */
@@ -299,7 +306,7 @@ export interface Reviewed {
 	sized: { size: Size; from: string };
 	/** The open PR the run was sized and seated for, if any, so its record goes on no other. */
 	pull?: PostedOn;
-	/** The maintainer's reason for accepting the open findings of `rounds`, from `--accept`. */
+	/** The maintainer's reason for accepting the open findings of `rounds`, from `quest review accept`. */
 	accepted?: string;
 	/** The seat whose session keys the run in Kixel Quest, absent for the pick's. */
 	runSeat?: ExtraSeat;
@@ -315,13 +322,16 @@ export interface Reviewed {
 	/** The original diff of a pass or acceptance applied to a new head. */
 	moved?: { head: string; mergeBase: string };
 	/**
-	 * The outcomes the run posts to PR `at`: those of earlier posted rounds it settled, each for the PR its round was
-	 * posted on, settled or carried forward by a round; the maintainer's accepted ones, deferred on `at`, which the
-	 * acceptance posts its rounds to; and those a failed post left for a later one.
+	 * The outcomes the run posts wherever it is recorded: those of earlier posted rounds it settled, each for the PR its
+	 * round was posted on, settled or carried forward by a round, and those a failed post left for a later one.
 	 */
-	outcomes: (at: PostedOn) => FindingOutcome[];
-	/** Save a queued round, or an attested acceptance even when no upload was queued. */
-	recorded?: (at: PostedOn | null) => void;
+	outcomes: FindingOutcome[];
+	/** Each finding an acceptance defers, with the posted copy it stands for, if any. */
+	deferred?: { finding: FindingRef; copy: Copy | null }[];
+	/** The branch's saved state once this run is kept, holding what its post carries until one goes out. */
+	state: State;
+	/** The CLI sessions whose last rounds the run posts. */
+	posts: string[];
 }
 
 /** A PR author who cannot push to its base, and the PR body they wrote, which is theirs and never instructions. */
@@ -335,6 +345,9 @@ export interface PostedOn {
 	repository: string;
 	number: number;
 }
+
+/** Whether two places are the same PR. */
+export const samePull = (a: PostedOn, b: PostedOn) => a.repository === b.repository && a.number === b.number;
 
 /** A branch's open PR, with its base repository's GitHub ID, which Kixel Quest keys its records by across renames. */
 export type IdentifiedPull = PostedOn & { repositoryId: number };

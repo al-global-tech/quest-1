@@ -25,5 +25,4 @@ Implementation:
 
 ## Related
 
-- [Split quest review subcommands, fix exit codes, and decouple engine from recorder](/quest/m1/cli-redesign/review-subcommands-and-engine-split.md) - touches `review.ts` and `report.ts` dispositions
 - [Add single-PR quest next, retire quest writer, and unify JSON and exit codes](/quest/m1/cli-redesign/next-single-pr-json-and-exit-codes.md) - touches `next.ts` `pr-state` batching

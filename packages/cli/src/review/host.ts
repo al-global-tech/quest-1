@@ -4,39 +4,12 @@ import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 
-import { SIZES } from "@kixel-ai/quest-core";
-import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import { logDirectory } from "../pr/waits";
 import { save } from "../sys/state-io";
 import { ReviewerUnavailableError, ReviewLimitError } from "./errors";
 import { REVIEW_HARNESSES, type ReviewHarness } from "./harness";
-import { model, REVIEWS, type ReviewModel } from "./models";
 import { workspace } from "./process";
 import { prepare } from "./runner";
-
-/** Every reviewer any level seats, once each, in level order. */
-export function reviewerEntries(): ReviewModel[] {
-	const entries = new Map<string, ReviewModel>();
-	for (const entry of SIZES.flatMap((level) => REVIEWS[level].models)) {
-		const key = `${entry.harness} ${entry.model} ${entry.effort}`;
-		if (!entries.has(key)) entries.set(key, entry);
-	}
-	return [...entries.values()];
-}
-
-const harness = s.enum(REVIEW_HARNESSES);
-const limited = s.object({
-	harness,
-	state: s.literal("limited"),
-	model: s.string(),
-	resets: s.nullable(s.string()),
-	error: s.string(),
-});
-const broken = s.object({
-	harness,
-	state: s.enum(["missing", "logged-out", "unsupported", "unavailable"]),
-	error: s.string(),
-});
 
 /**
  * Why a harness cannot run: its CLI is `missing`, it is `logged-out` (or its login or gateway credential is refused),
@@ -44,15 +17,13 @@ const broken = s.object({
  * quest cannot carry, or its command line is too long), its model is `limited` until `resets` (ISO 8601 UTC, or
  * null when the CLI named no reset), or it is otherwise `unavailable`, as when its provider cannot be reached.
  */
-type Unavailable = Infer<typeof limited> | Infer<typeof broken>;
+type Unavailable = { harness: ReviewHarness; error: string } & (
+	| { state: "limited"; model: string; resets: string | null }
+	| { state: "missing" | "logged-out" | "unsupported" | "unavailable" }
+);
 
-const readinessShown = s.union(s.object({ harness, state: s.literal("ready") }), limited, broken);
-
-/** Whether a harness can run here, as `quest review --reviewers` reports it. */
-type Readiness = Infer<typeof readinessShown>;
-
-/** What `quest review --reviewers --json` prints. */
-export const reviewersOutput = s.object({ reviewers: s.array(model), harnesses: s.array(readinessShown) });
+/** Whether a harness can run here. */
+type Readiness = { harness: ReviewHarness; state: "ready" } | Unavailable;
 
 /** `error` as the state a reviewer host reads. */
 function unavailable(error: ReviewerUnavailableError): Unavailable {
@@ -74,7 +45,10 @@ function unavailable(error: ReviewerUnavailableError): Unavailable {
 	return { harness, state, error: error.message };
 }
 
-/** Whether `harness` can run here, prepared as a round prepares it. */
+/**
+ * Whether `harness` can run here, prepared as a round prepares it, with no model call: its CLI is installed, logged in,
+ * and confinable, which for Codex means its sandbox starts a command and denies it a write.
+ */
 async function check(harness: ReviewHarness, env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<Readiness> {
 	let dir: string | undefined;
 	try {
@@ -88,13 +62,6 @@ async function check(harness: ReviewHarness, env: NodeJS.ProcessEnv, signal?: Ab
 		if (dir !== undefined) rmSync(dir, { recursive: true, force: true });
 	}
 }
-
-/**
- * Whether each reviewing harness can run on this host, with no model call: its CLI is installed, logged in, and
- * confinable, which for Codex means its sandbox starts a command and denies it a write.
- */
-export const readiness = (env: NodeJS.ProcessEnv): Promise<Readiness[]> =>
-	Promise.all(REVIEW_HARNESSES.map((harness) => check(harness, env)));
 
 /** How long a probe reuses a readiness check, as long as an admitted agent counts: a coordinator probes every round. */
 export const READINESS_TTL_MS = 5 * 60_000;
@@ -118,7 +85,7 @@ const READINESS_ENV = [
 export type ReviewerReadiness = Partial<Record<ReviewHarness, { state: Readiness["state"]; error?: string }>>;
 
 /**
- * {@link readiness} for a probe, which it never fails or holds up: one check serves this environment for
+ * Each harness's {@link check} for a probe, which it never fails or holds up: one check serves this environment for
  * {@link READINESS_TTL_MS}, and a check that fails or stalls reads as `unavailable` and is not kept.
  */
 export async function cachedReadiness(

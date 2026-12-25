@@ -9,6 +9,5 @@ Non-goals: duplicating the shipped prose cut and `trivial.ts` in [cut-shipped-ag
 ## Related
 
 - [Cut shipped agent prose by about two thirds and encode its rules in the CLI](/quest/m1/cut-shipped-agent-prose.md) - owns the 66% asset prose cut and `trivial.ts` (`--if-needed`)
-- [Split quest review subcommands, fix exit codes, and decouple engine from recorder](/quest/m1/cli-redesign/review-subcommands-and-engine-split.md) - touches `commands/review.ts`, `review.ts`, and `report.ts`
 - [Add single-PR quest next, retire quest writer, and unify JSON and exit codes](/quest/m1/cli-redesign/next-single-pr-json-and-exit-codes.md) - touches `next.ts` `dispatch_iterate` routing and `quest models --pr`
 - [Model check](/quest/m1/model-check.md) - owns recurring model-ladder and subscription-multiplier refreshes
