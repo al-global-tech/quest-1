@@ -408,7 +408,11 @@ export async function runReviewEngine(
 	if (options.accept !== undefined) {
 		// Only the last reviewed head can supply a moved acceptance. Never mix seats from different diffs, nor bring back
 		// the seat that head passed without.
-		const read = sessions.filter((session) => session.last.head === reviewedHead && session.last.base.ref === baseRef);
+		// Two remotes may fetch from one repository, so the base is matched by its branch, not by this clone's name for it.
+		const baseBranch = parseBase(root, baseRef).branch;
+		const read = sessions.filter(
+			({ last }) => last.head === reviewedHead && parseBase(root, last.base.ref).branch === baseBranch,
+		);
 		const unneeded = read.find((session) => session.unneeded)?.unneeded;
 		const accepting = read.filter((session) => session.seat === undefined || session.seat !== unneeded?.seat);
 		const from = accepting[0]?.rounds.at(-1)?.mergeBase;

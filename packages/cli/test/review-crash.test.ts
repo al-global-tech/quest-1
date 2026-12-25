@@ -281,7 +281,7 @@ fakes("a turn that ends with no result quotes both ends of stderr, without crede
 	intercept(
 		s,
 		"claude",
-		`echo "first cause gateway-credential" >&2; i=0; while [ $i -lt 40 ]; do echo "noise $i" >&2; i=$((i+1)); done; echo "last words" >&2; exit 2`,
+		`echo "first cause gateway-credential" >&2; i=0; while [ $i -lt 40 ]; do echo "noise $i" >&2; i=$((i+1)); done; echo "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI" >&2; echo "last words" >&2; exit 2`,
 	);
 	const result = await quest("--root", s.repo, "review", "--harness", "claude");
 	expect(result.code).toBe(1);
@@ -289,7 +289,8 @@ fakes("a turn that ends with no result quotes both ends of stderr, without crede
 		"claude printed no result in the review phase (exit status 2): first cause [redacted]",
 	);
 	expect(result.stderr).toContain("last words");
-	expect(result.stderr).toContain("… 32 lines …");
+	expect(result.stderr).toContain("… 33 lines …");
+	expect(result.stderr).not.toContain("wJalrXUtnFEMI");
 	expect(result.stderr).not.toContain("noise 20");
 	expect(result.stderr).not.toContain("gateway-credential");
 });

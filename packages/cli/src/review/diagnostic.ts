@@ -4,11 +4,11 @@ import { flat } from "./types";
 
 /** Credentials by their form, whichever tool printed them. */
 const TOKEN =
-	/\b(?:Bearer|Basic)\s+[\w.~+/=-]{8,}|\b(?:sk|pk|rk|xox[a-z]|gh[oprsu]|github_pat)[-_][\w-]{10,}|\beyJ[\w-]{10,}(?:\.[\w-]+)*/gi;
+	/\b(?:Bearer|Basic)\s+[\w.~+/=-]{8,}|\b(?:sk|pk|rk|xox[a-z]|gh[oprsu]|github_pat)[-_][\w-]{10,}|\bAIza[\w-]{20,}|\beyJ[\w-]{10,}(?:\.[\w-]+)*/gi;
 
 /** A credential after its name, as in `api_key=...` or `"token": "..."`, and one inside a URL. */
 const NAMED =
-	/((?:api[_-]?key|token|secret|password|passwd|authorization|cookie)["']?\s*[:=]\s*["']?)(?!\[redacted\])[^\s"',;&}]{6,}/gi;
+	/((?:(?:api|access)[_-]?key|[?&]key|token|secret|password|passwd|authorization|cookie)["']?\s*[:=]\s*["']?)(?!\[redacted\])[^\s"',;&}]{6,}/gi;
 const USERINFO = /(\/\/)[^\s/@]+@/g;
 
 /** Variables that hold a credential the CLI could echo. */

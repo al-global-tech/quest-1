@@ -113,6 +113,25 @@ fakes("accept refuses another base's rounds and a head with nothing open", async
 	}
 });
 
+fakes("accepting a named PR takes the rounds read against its base through another remote", async () => {
+	const s = setup();
+	const head = git(s.repo, "rev-parse", "HEAD");
+	const writes = onGitHub(s.repo, [{ number: 11, body: "", sha: head }]);
+	try {
+		expect((await quest("--root", s.repo, "review", "--base", "origin/main")).code).toBe(0);
+		git(s.repo, "push", "-q", "origin", "HEAD:refs/pull/11/head");
+		// Sorted before origin, so the PR's base is read through it.
+		git(s.repo, "remote", "add", "github", "https://github.com/acme/widget.git");
+		const accepted = await accept(s.repo, "Fine.", "https://github.com/acme/widget/pull/11");
+		expect(accepted.code, accepted.stderr).toBe(0);
+		expect(accepted.stdout).toContain("github/main");
+		expect(writes.statuses.at(-1)).toMatchObject({ state: "success" });
+	} finally {
+		unstubAllEnvs();
+		unstubAllGlobals();
+	}
+});
+
 fakes("accept refuses the findings of a lone harness's level L round", async () => {
 	const s = setup();
 	const writes = onGitHub(s.repo, [{ number: 11, body: "" }]);
