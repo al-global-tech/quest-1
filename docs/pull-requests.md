@@ -697,7 +697,7 @@ maintainer: a `Maintainer:` item, or one naming no party, not checked off as
 at any step: the section or the label is still there, so the rerun does not land
 the PR either. The label is no hold, and pushes keep it. `quest pr land` removes it
 when a person picks the PR, or they remove it on GitHub; `quest pr land --auto`
-refuses the PR while it is on.
+refuses the PR while it is on, or while the section is still there.
 
 ### Land without a pick
 
