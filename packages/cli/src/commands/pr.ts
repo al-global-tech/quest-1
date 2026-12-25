@@ -292,8 +292,7 @@ function registerHold(cli: Cli, pr: Command): void {
 		.summary("Give this session's hold to another session, printing its token")
 		.description(
 			"Give this session's hold on a PR to another session, on this host or another, and print its token, which " +
-				"that session passes to quest pr hold --token. This session then no longer acts on the hold, unless it " +
-				"takes it back the same way.\n\n" +
+				"that session passes to quest pr hold --token. This session then acts on the hold only with --token.\n\n" +
 				`${OWNERSHIP}`,
 		)
 		.argument("<pr>", PR_ARGUMENT)

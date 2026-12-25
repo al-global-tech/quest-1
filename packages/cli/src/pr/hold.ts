@@ -94,7 +94,15 @@ export async function take(
 	const mine = token ?? (kept?.handedOff ? null : (kept?.token ?? null));
 	if (mine !== null) {
 		const hold = keep(snapshot, mine, deps.now());
-		record?.save({ token: mine, nonce: null, after: null, handedOff: false });
+		// A session and its sub-agents share this record, so a hold given to one stays only its token's.
+		const handedOff = kept?.handedOff ?? false;
+		record?.save({ token: mine, nonce: null, after: null, handedOff });
+		if (handedOff)
+			deps.warn(`this session handed off its hold on ${snapshot.url}, so pass --token to each command that acts on it`);
+		else if (token === null)
+			deps.warn(
+				`kept the hold on ${snapshot.url} that this session or one of its sub-agents took; if another agent of it is at work there, stop`,
+			);
 		taken?.(snapshot);
 		return hold;
 	}

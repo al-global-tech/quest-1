@@ -97,13 +97,16 @@ const oneLine = (text: string) => text.trim().replace(/\s*\n\s*/g, " ");
 // The checkbox GitHub renders at the start of a task-list item.
 const TASK = /^\[[ xX]\] /;
 
+/** Whether an item is checked off as `- [x]`, which settles it. */
+const settled = (body: string, item: ListItem) => /^\S+[ \t]+\[[xX]\] /.test(body.slice(...span(item)));
+
 /** Whether a PR body hands its draft back to the maintainer; only the `## Waiting` heading's presence matters. */
 export function handedBack(body: string): boolean {
 	return sections(body, WAITING).length > 0;
 }
 
 /**
- * Each item a PR body hands back, as `handBackWaits` reads it, with its rendered text, the destinations of the links
+ * Each item a PR body hands back and has not checked off, as `handBackWaits` reads it, with its rendered text, the destinations of the links
  * it holds, and any choice list problem that made it prose.
  */
 export function handBackItems(body: string): WaitItem[] {
@@ -123,9 +126,9 @@ export function handBackItems(body: string): WaitItem[] {
 			return [...own, ...("children" in node ? links(node.children) : [])];
 		});
 	for (const { heading, nodes } of sections(body, WAITING, tree)) {
-		const items = nodes
-			.filter((node) => node.type === "list")
-			.flatMap((list) => list.children)
+		const listed = nodes.filter((node) => node.type === "list").flatMap((list) => list.children);
+		const items = listed
+			.filter((item) => !settled(body, item))
 			.map((item): WaitItem => {
 				// GitHub renders a leading `[ ]` or `[x]` as a task-list checkbox, so the item's text follows it.
 				const parts = itemParts(item);
@@ -133,7 +136,7 @@ export function handBackItems(body: string): WaitItem[] {
 				const { wait, problems } = readDraftWait({ line: item.position?.start.line ?? 1, parts });
 				return question(wait, collapse(rendered(item)), links([item]), problems);
 			});
-		if (items.length === 0) {
+		if (listed.length === 0) {
 			const source = collapse(nodes.map(rendered).join(" "));
 			items.push({
 				wait: {
@@ -166,7 +169,7 @@ export function handBackWaits(body: string): Wait[] {
 
 /**
  * The items of `body`'s `## <title>` sections as a quest's section of that name takes them: their source, less any
- * checkbox, with `Maintainer:` before one that names no party. `problems` says what no quest could hold as written.
+ * checkbox and any wait checked off, with `Maintainer:` before one that names no party. `problems` says what no quest could hold as written.
  */
 export function questItems(body: string, title: "Waiting" | "Scheduled"): { items: string[]; problems: string[] } {
 	const items: string[] = [];
@@ -179,6 +182,7 @@ export function questItems(body: string, title: "Waiting" | "Scheduled"): { item
 			else items.push(title === "Waiting" ? `- ${MAINTAINER}: ${text}` : `- ${text}`);
 		}
 		for (const item of found) {
+			if (title === "Waiting" && settled(body, item)) continue;
 			const [, marker, source] =
 				/^([-*+]|\d+[.)])[ \t]+(?:\[[ xX]\] )?([\s\S]*)$/.exec(body.slice(...span(item)))! ?? [];
 			if (marker === undefined || source === undefined) {
@@ -196,25 +200,11 @@ export function questItems(body: string, title: "Waiting" | "Scheduled"): { item
 	return { items, problems };
 }
 
-/**
- * What each `## Waiting` item still asks of the maintainer: one that names no other party and is not checked off as
- * `- [x]`. Prose without a list is one such item, and a heading with nothing under it none.
- */
+/** What `## Waiting` still asks of the maintainer: each item that names no other party. A bare heading asks nothing. */
 export function openMaintainerWaits(body: string): string[] {
-	return sections(body, WAITING).flatMap(({ nodes }) => {
-		const found = nodes.filter((node) => node.type === "list").flatMap((list) => list.children);
-		if (found.length === 0) {
-			const text = oneLine(nodes.map(rendered).join(" "));
-			return text === "" ? [] : [text];
-		}
-		return found.flatMap((item) => {
-			if (/^\S+[ \t]+\[[xX]\] /.test(body.slice(...span(item)))) return [];
-			const parts = itemParts(item);
-			if (typeof parts[0] === "string") parts[0] = parts[0].replace(TASK, "");
-			const { wait } = readDraftWait({ line: item.position?.start.line ?? 1, parts });
-			return wait.party === MAINTAINER ? [oneLine(rendered(item)).replace(TASK, "")] : [];
-		});
-	});
+	return handBackItems(body).flatMap(({ wait, source }) =>
+		wait.party === MAINTAINER && source !== "" ? [source.replace(TASK, "")] : [],
+	);
 }
 
 /** `body` without its hand-back sections, which `quest pr ready` drops as it marks a draft ready. */

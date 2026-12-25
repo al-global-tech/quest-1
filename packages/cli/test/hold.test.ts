@@ -1159,12 +1159,15 @@ describe("sharing one account", () => {
 			expect(await run(pull, "one", "release", URL_)).toMatchObject({ code: 3 });
 		});
 
-		test("a handed-off hold answers only to its token, until the session takes it back", async () => {
+		test("a handed-off hold answers only to its token, even for the session itself", async () => {
 			const pull = new FakePull();
 			expect(await run(pull, "one", "handoff", URL_)).toMatchObject({ code: 3 });
 			await run(pull, "one", "hold", URL_);
 			for (let i = 0; i < 2; i++)
 				expect(await run(pull, "one", "handoff", URL_)).toMatchObject({ code: 0, stdout: "LabeledEvent_1\n" });
+			expect(await run(pull, "one", "land", URL_, HEAD)).toMatchObject({ code: 3 });
+			// A sub-agent's commands carry its parent's session, whose own commands must still not act on the hold.
+			expect(await run(pull, "one", "hold", URL_, "--token", "LabeledEvent_1")).toMatchObject({ code: 0 });
 			expect(await run(pull, "one", "land", URL_, HEAD)).toMatchObject({ code: 3 });
 			expect(await run(pull, "two", "hold", URL_, "--token", "LabeledEvent_1")).toMatchObject({ code: 0 });
 			expect(await run(pull, "two", "release", URL_)).toMatchObject({ code: 0 });

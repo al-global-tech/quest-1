@@ -673,7 +673,8 @@ Quest keeps each agent session's token under
 `$XDG_STATE_HOME/quest/session-holds/`, so the session never passes its own.
 `--token` acts on a hold handed over by another session, or taken outside an
 agent session, where no session can be told apart. After `quest pr handoff`,
-this session acts on the hold only with the token.
+this session acts on the hold only with the token. A Claude Code session and its
+sub-agents count as one session, so hand a hold off before a sub-agent uses it.
 
 Pass `--auto` to `quest pr land` for a coordinator auto-merge pick. A user pick
 defaults to manual. This records how the PR was picked, independently of how
