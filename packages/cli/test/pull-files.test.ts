@@ -118,7 +118,7 @@ describe("quest pr list in a fork on GitHub", () => {
 									author: { login: "agent" },
 									baseRepository: { databaseId: 1 },
 									labels: { nodes: [] },
-									timelineItems: { nodes: [] },
+									timelineItems: { pageInfo: { hasPreviousPage: false, startCursor: null }, nodes: [] },
 									autoMergeRequest: null,
 									mergeQueueEntry: null,
 									commits: {
@@ -243,7 +243,7 @@ describe("GitHub's files", () => {
 		baseRepository: { databaseId: 1 },
 		claim: { nodes: [{ commit: { oid: `claim${number}` } }] },
 		labels: { nodes: [] },
-		timelineItems: { nodes: [] },
+		timelineItems: { pageInfo: { hasPreviousPage: false, startCursor: null }, nodes: [] },
 		autoMergeRequest: null,
 		mergeQueueEntry: null,
 		commits: head({}),

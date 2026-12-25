@@ -244,7 +244,7 @@ export function classify(state: PullState, facts: NextFacts, tracked: boolean): 
 	const manual = stopped !== null && MANUAL.includes(stopped.reason);
 	const detail = stopped === null ? null : `${stopped.reason} by ${stopped.actor} at ${stopped.at}`;
 	// Any activity since a stop, even a comment, may answer it, so a later candidate still asks.
-	if (stopped !== null && Date.parse(status.idleSince!) <= Date.parse(stopped.at)) {
+	if (stopped !== null && !stopped.answered) {
 		if (manual) return { action: "ask_human", reasons: [reason("manual_dequeue", detail)] };
 		if (REPAIRS.includes(stopped.reason))
 			return { action: "dispatch_iterate", reasons: [reason("landing_stopped", detail)], judge: untracked };

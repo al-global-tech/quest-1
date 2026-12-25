@@ -8,7 +8,7 @@ import { afkUnsure, handBackWaits, handedBack } from "@kixel-ai/quest-core/pr-bo
 import { appOf, contextOutcome, latestContexts } from "./checks";
 import { array, type GitHubReader, type ObjectValue, object, repositoryPath, string } from "./client";
 import { history, recursiveTree } from "./history";
-import { abandoned, HOLD_FIELDS, heldPull } from "./hold";
+import { abandoned, HOLD_FIELDS, heldPull, readHoldEvents } from "./hold";
 import { IDLE_WORK, idleSince } from "./idle";
 import { LAND_CHECK } from "./land";
 import { login } from "./online-review";
@@ -119,7 +119,7 @@ function triage(node: ObjectValue, ended: boolean): PullTriage {
 		array(object(node.labels).nodes)
 			.map((label) => string(label.name))
 			.find(isHoldLabel) ?? null;
-	// The latest addition of the label; none when it fell outside the events read, so a stale hold is never hidden.
+	// The latest addition of the label.
 	const added = array(object(node.timelineItems).nodes)
 		.filter((event) => event.label != null && object(event.label).name === hold)
 		.at(-1);
@@ -262,6 +262,7 @@ async function pullFiles(
 				: rest.map((row) => [string(row.filename), fileChange(row.status)]);
 		const live = await github.graphql(SNAPSHOT, { owner: repository.owner, repo: repository.repo, number });
 		node = object(object(live.repository).pullRequest);
+		await readHoldEvents(github, { ...repository, number }, node);
 		[ended] = (await abandoned([heldPull(node)], ends)) as [boolean];
 		if (node.headRefOid === state.headSha && node.baseRefOid === baseSha) return { ...pull, ...changed(found) };
 		if (attempt > 0) throw new Error("changed while listing files");
@@ -331,6 +332,7 @@ export async function openPullFiles(github: GitHubReader, repository: Repository
 			throw new Error(`cannot read ${repository.owner}/${repository.repo}; check the repository and token`);
 		const list = object(object(data.repository).pullRequests);
 		const nodes = array(list.nodes);
+		for (const node of nodes) await readHoldEvents(github, { ...repository, number: Number(node.number) }, node);
 		const ended = await abandoned(nodes.map(heldPull), ends);
 		for (const [index, node] of nodes.entries()) {
 			const number = Number(node.number);
