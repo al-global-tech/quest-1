@@ -199,7 +199,8 @@ test("a flush drops what a non-writer queued, and keeps it while GitHub cannot s
 				await flushReviews(deps).catch(() => {});
 				await flushHolds(deps).catch(() => {});
 				const left = readdirSync(join(dir, "state"), { recursive: true, encoding: "utf8" }).filter(
-					(path) => /(?:reviews|hold)/.test(path) && path.endsWith(".json"),
+					// A hold refused by a post is set aside in `quarantine/`, never sent again.
+					(path) => /(?:reviews|hold)/.test(path) && !path.includes("quarantine") && path.endsWith(".json"),
 				);
 				expect({ token, listed, left: left.length }).toEqual({ token, listed, left: kept ? 3 : 0 });
 				expect(new Set(answered)).toEqual(new Set([listed ? (kept ? 503 : 422) : 200]));
