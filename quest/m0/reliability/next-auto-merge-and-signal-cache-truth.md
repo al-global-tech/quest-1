@@ -22,4 +22,3 @@ Decided 2026-12-25 (maintainer, `/quest-plan` after Dark Matter accounting audit
 
 - [Unify PR landability evaluation into one pure policy in core](/quest/m1/cli-redesign/pr-policy-evaluator.md) - consolidates `classify.ts` policy into `packages/core/src/pr-policy.ts`
 - [Add single-PR quest next, retire quest writer, and unify JSON and exit codes](/quest/m1/cli-redesign/next-single-pr-json-and-exit-codes.md) - also modifies `packages/cli/src/pr/next/`
-- [Fix GitHub REST pagination ETag truncation, clock-skew drift, stale permission TTLs, and 100-item timeline windows](/quest/m0/reliability/github-cache-clock-and-timeline-truth.md) - sibling forge/queue-truth quest
