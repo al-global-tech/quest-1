@@ -105,6 +105,30 @@ test("/api/health reports a query still pending at the deadline, degrading only 
 	expect(checks.alertEscalations).toEqual({ ok: true, error });
 });
 
+test("/api/health stops waiting for its informational checks once ClickHouse does not answer", async () => {
+	let ping = true;
+	using unanswering = Bun.serve({
+		hostname: "127.0.0.1",
+		port: 0,
+		fetch: async (request) => {
+			const sql = await request.text();
+			if (sql === "SELECT 1") return new Response(null, { status: ping ? 200 : 500 });
+			if (!sql.includes("ui_merges")) return new Response("");
+			// Unanswered once ClickHouse is down, and no deadline here ever passes.
+			return ping ? new Response("") : new Promise<Response>(() => {});
+		},
+	});
+	const read = async () => {
+		const response = await get(app({}, { ...readonly, url: `http://127.0.0.1:${unanswering.port}` }), "/api/health");
+		return ((await response.json()) as Health).checks;
+	};
+	expect((await read()).escapeRate).toMatchObject({ ok: true, status: "insufficient-data" });
+	ping = false;
+	const checks = await read();
+	expect(checks.clickhouse).toMatchObject({ ok: false });
+	expect(checks.escapeRate).toEqual({ ok: true, error: expect.stringContaining("HTTP 500") });
+});
+
 test("/api/health needs a query token", async () => {
 	for (const token of [null, "wrong"]) {
 		const response = await get(app(), "/api/health", token);
@@ -190,9 +214,13 @@ test("/api/runaways needs a query token and reads nothing but the runaway sessio
 	expect(await (await get(handler, "/api/runaways")).json()).toEqual({ count: 0, sessions: [] });
 	expect(queries).toHaveLength(1);
 	state.down = true;
-	const down = await get(app({}, connection), "/api/runaways");
+	const recovering = app({}, connection);
+	const down = await get(recovering, "/api/runaways");
 	expect(down.status).toBe(503);
 	expect(await down.text()).toContain("HTTP 500");
+	// One failed read is not remembered.
+	state.down = false;
+	expect((await get(recovering, "/api/runaways")).status).toBe(200);
 });
 
 test("an evaluation is shared for a minute, but never one that could not read an alerting check", async () => {

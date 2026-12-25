@@ -13,12 +13,14 @@ import { type Loop, repeat } from "./shared/background";
 import { type Connection, send } from "./shared/clickhouse";
 import { limiter, memo } from "./shared/coalesce";
 
-/** How long the health queries may take together. */
+/** How long the queries that decide whether the server is healthy may take together. */
 const TIMEOUT = 5_000;
+/** How long the costlier informational checks may take, while ClickHouse answers at all. */
+const INFORMATIONAL_TIMEOUT = 20_000;
 /** How long callers share one evaluation of the checks. */
 const SHARED_MS = 60_000;
-/** How long after one background evaluation the next starts: early enough to finish within {@link SHARED_MS}. */
-const REFRESH_MS = 45_000;
+/** How long after one background evaluation the next starts: its slowest check still ends within {@link SHARED_MS}. */
+const REFRESH_MS = SHARED_MS - INFORMATIONAL_TIMEOUT;
 /** How many staleness thresholds' evaluations are kept. */
 const SHARED_THRESHOLDS = 8;
 /** The default age past which an expected host's latest heartbeat is stale. */
@@ -85,11 +87,11 @@ export interface HealthConfig {
 	/** Streams this deployment never receives, reported as disabled and never degrading. */
 	disabledStreams?: Stream[];
 	redelivery: () => RedeliveryState;
-	/** The deadline each request's queries share, by default {@link TIMEOUT} from its start. */
+	/** The deadline an evaluation's queries share, by default {@link TIMEOUT} or {@link INFORMATIONAL_TIMEOUT} from its start. */
 	signal?: () => AbortSignal;
 }
 
-const deadline = (config: HealthConfig): AbortSignal => config.signal?.() ?? AbortSignal.timeout(TIMEOUT);
+const deadline = (config: HealthConfig, ms = TIMEOUT): AbortSignal => config.signal?.() ?? AbortSignal.timeout(ms);
 
 /** Parse `QUEST_EXPECTED_HOSTS`: comma-separated host names. */
 export function expectedHosts(list: string): string[] {
@@ -1081,15 +1083,24 @@ async function evaluate(
 	config: HealthConfig,
 	threshold: number,
 	at: number,
-	runaways: Promise<RunawaySessions>,
+	readRunaways: (signal: AbortSignal) => Promise<RunawaySessions>,
 ): Promise<Evaluation> {
 	const signal = deadline(config);
+	const unanswered = new AbortController();
+	const informational = AbortSignal.any([deadline(config, INFORMATIONAL_TIMEOUT), unanswered.signal]);
 	const failed = (error: unknown) => ({ ok: false as const, error: message(error) });
 	const unread = (error: unknown) => ({ ok: true as const, error: message(error) });
 	const policy = streamPolicy(config, at);
 	const [clickhouse, beats, caches, reviewed, backlog, streaks, spend, escapes, reports, runaway, unpriced, escalated] =
 		await Promise.all([
-			select(readonly, "SELECT 1", {}, signal).then(() => ({ ok: true as const }), failed),
+			select(readonly, "SELECT 1", {}, signal).then(
+				() => ({ ok: true as const }),
+				(error: unknown) => {
+					// Nothing slower will answer either, so report the outage now.
+					unanswered.abort(error);
+					return failed(error);
+				},
+			),
 			heartbeats(readonly, config, threshold, at, signal).catch((error: unknown) => ({
 				...failed(error),
 				ok: config.expectedHosts.length === 0,
@@ -1099,13 +1110,13 @@ async function evaluate(
 			policy.disabled.includes("queue_snapshots")
 				? { ok: true as const, status: "disabled" as const }
 				: queue(readonly, config.queueStallMinutes, at, signal).catch(failed),
-			workflowRedStreaks(readonly, at, signal).catch(unread),
-			spendAnomaly(readonly, at, signal).catch(unread),
-			escapeRate(readonly, at, signal).catch(unread),
-			streams(readonly, policy, signal).then((list) => ({ ok: true as const, streams: list }), unread),
-			runaways,
-			unpricedModels(readonly, at, signal).catch(unread),
-			alertEscalations(readonly, at, signal).catch(unread),
+			workflowRedStreaks(readonly, at, informational).catch(unread),
+			spendAnomaly(readonly, at, informational).catch(unread),
+			escapeRate(readonly, at, informational).catch(unread),
+			streams(readonly, policy, informational).then((list) => ({ ok: true as const, streams: list }), unread),
+			readRunaways(informational),
+			unpricedModels(readonly, at, informational).catch(unread),
+			alertEscalations(readonly, at, informational).catch(unread),
 		]);
 	return {
 		at,
@@ -1139,8 +1150,9 @@ export interface SharedHealth {
 
 /**
  * Evaluate the health checks once for all callers, keeping each evaluation for {@link SHARED_MS}. One in which an
- * alerting check could not be read is not kept, so an outage clears as soon as ClickHouse answers. At most one
- * evaluation of the configured threshold and one of any other run at a time.
+ * alerting check could not be read is not kept, so an outage clears as soon as ClickHouse answers, and runaway sessions
+ * that could not be read are not kept for `/api/runaways`. At most one evaluation of the configured threshold and one of
+ * any other run at a time.
  */
 export function sharedHealth(readonly: Connection, config: HealthConfig, now = Date.now): SharedHealth {
 	const evaluations = memo<Evaluation>({
@@ -1149,13 +1161,14 @@ export function sharedHealth(readonly: Connection, config: HealthConfig, now = D
 		keep: ({ checks }) => !Object.values(checks).some((check) => !check.ok && "error" in check),
 		now,
 	});
-	const runaways = memo<RunawaySessions>({ ttl: SHARED_MS, max: 1, now });
-	const readRunaways = () =>
-		runawaySessions(readonly, deadline(config), now()).catch((error: unknown) => ({
+	const runaways = memo<RunawaySessions>({ ttl: SHARED_MS, max: 1, keep: (check) => !("error" in check), now });
+	const readRunaways = (signal: AbortSignal) =>
+		runawaySessions(readonly, signal, now()).catch((error: unknown) => ({
 			ok: true as const,
 			error: message(error),
 		}));
-	const run = (threshold: number) => evaluate(readonly, config, threshold, now(), runaways.refresh("", readRunaways));
+	const run = (threshold: number) =>
+		evaluate(readonly, config, threshold, now(), (signal) => runaways.refresh("", () => readRunaways(signal)));
 	const override = limiter(1);
 	const load = () => run(config.staleMinutes);
 	return {
@@ -1165,7 +1178,7 @@ export function sharedHealth(readonly: Connection, config: HealthConfig, now = D
 				String(threshold),
 				threshold === config.staleMinutes ? load : () => override(() => run(threshold)),
 			),
-		runaways: () => runaways.get("", readRunaways),
+		runaways: () => runaways.get("", () => readRunaways(deadline(config, INFORMATIONAL_TIMEOUT))),
 		loop: repeat(async () => {
 			await evaluations.refresh(String(config.staleMinutes), load);
 			return REFRESH_MS;
