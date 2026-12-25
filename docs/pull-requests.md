@@ -218,7 +218,7 @@ workflow a ruleset requires. Like `quest wait`, it reads an open PR's
 requirements from the base, matches a required check by name and, when the
 requirement names one, its app, as GitHub and `quest land` do, and leaves out
 `quest land`'s check, which no head carries. `--json` prints the
-same facts as one object, whose fields `quest schema status` prints. `reviewUnread` says why the clone could not check
+same facts as one object, whose fields `quest schema pr status` prints. `reviewUnread` says why the clone could not check
 the head's merges of the base, when that leaves the review `unknown`; `idleReason` is null and `locked` (a review
 checkpoint waits for the user) absent once closed; and `duplicates` is always empty, since quest v0.32.1 and older
 require it. Ownership uses the state commands' shared reader without changing labels, and event links match the opaque acquisition token against GitHub's event listing. Long lists are paged; reactions are the newest 100 per PR or review,
@@ -313,9 +313,9 @@ already there only once. GitHub has no conditional body edit, so two edits in th
 same moment can still lose one. `--by` takes `maintainer`, `afk`,
 `afk-unsure`, `agent`, or `triage`.
 
-`quest pr decide 12 --settle-afk --index 2 --by maintainer` relabels the second
+`quest pr decide 12 --settle-afk --index 2` relabels the second
 `## Decisions` item from `AFK (unsure):` to `Maintainer:`, and `--text` replaces
-what it says. Items count from 1, nested ones included, and settling one shifts
+what it says. `--by` then defaults to `maintainer`, the only value it takes. Items count from 1, nested ones included, and settling one shifts
 no other; without `--index` it exits 3 and lists the unsettled ones. `--comment`
 also posts a maintainer's decision as a `Maintainer decision:` comment, which
 [holds the head](merge-queue.md#signals-that-hold-a-head) until answered.
@@ -438,7 +438,7 @@ other quests ahead of every other ask:
 | `merge_candidate` | Every gate a program can check passed: a counting local review, no failed or running required check, no conflict, signal, open wait, or unsettled `AFK (unsure)`, and an author who can push or a bot exempt from the security pass. |
 | `dispatch_iterate` | Work an agent can do: a conflict, failed check, open finding, stale outside wait, a hold whose session is proven ended, or a draft [to park](#park-a-blocked-draft) (`stale_blocked_draft`). |
 | `dispatch_review` | A review is missing: a contributor's security pass, or a review that counts for the head, or every `## Waiting` item is checked off and `quest pr ready` has yet to drop the section. |
-| `ask_human` | Only the maintainer can settle it: their wait, a decision the review flagged, an online reviewer's lock, an unsettled `quest-plan/*` or `quest-import/*` choice, a contributor's PR, a release, a manual dequeue, a base that opts out of auto-merge (`auto_merge_off`), or a PR labeled `quest:awaiting-pick` that passed every other gate (`awaiting_pick`). |
+| `ask_human` | Only the maintainer can settle it: their wait, a decision the review flagged, an online reviewer's lock, an unsettled `quest-plan/*` or `quest-import/*` choice, a contributor's PR, a release, a manual dequeue, a review that [stopped converging](review.md#review-locally) (`review_stall`), a base that opts out of auto-merge (`auto_merge_off`), or a PR labeled `quest:awaiting-pick` that passed every other gate (`awaiting_pick`). |
 | `dispatch_start` | A ready quest nobody holds, with the `models` that run it. `cleared` means its outside waits all look stale, so it starts with `quest start --cleared`. |
 | `wait` | Someone or something else moves it: a queue, running checks, a held PR, or an outside party. |
 
@@ -463,6 +463,10 @@ A writer's `quest/*` draft idle for over 7 days is `stale_blocked_draft`, whose
 draft waiting on a decision still asks. While a ready parking PR pins its head, it
 is `wait` with `parking`; once the command stopped partway or the draft moved, it
 is `stale_blocked_draft` again.
+
+`review_stall` needs an ingest token, since Kixel Quest records the review rounds;
+without one, or without an answer, open findings stay `dispatch_iterate`. A PR
+comment by an account with write access or an acceptance clears it, and `--afk` always marks it `hold`.
 
 A hold counts as over only when its session is proven ended. Any other is
 `wait` with its age and `stale_hold`, since how old is too old is the user's
@@ -575,7 +579,7 @@ quest loop --clear            # delete it once the loop ends
 `/quest-finish` once winding down, and never holds `afk`; `environment` names a delegate's T3 Code
 environment when it runs on another machine, and `afk` is when `/quest-afk`
 started. Quest adds the `owner` session and `savedAt`, and since that session first saved
-or took the loop, its `startedAt` and saved `rounds`. Each clone keeps one loop:
+or took the loop, its `startedAt` and saved `rounds`; `quest schema loop` prints every field. Each clone keeps one loop:
 the first session to save owns it, and `--save` and `--clear` from any other exit
 3 until it runs `--take`, after which the session it replaced is refused instead.
 An owner whose process is proven ended refuses no one. Codex's app server,

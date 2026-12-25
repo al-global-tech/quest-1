@@ -1,12 +1,6 @@
 // Polls of a pull request's activity on GitHub, as `quest wait` reports it.
-import {
-	holdClaimNonce,
-	InputError,
-	type PullRequest,
-	type WaitEvent,
-	type Watch,
-	type WatchPoll,
-} from "@kixel-ai/quest-core";
+import { InputError, type PullRequest, type WaitEvent, type Watch, type WatchPoll } from "@kixel-ai/quest-core/forge";
+import { holdClaimNonce } from "@kixel-ai/quest-core/hold";
 import { BRANCH_UPDATES, reportedHead } from "./activity";
 import { eachPull } from "./batch";
 import { actor, array, currentChecks, type GitHubReader, link, type ObjectValue, object, string } from "./client";

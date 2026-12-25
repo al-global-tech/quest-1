@@ -3,7 +3,7 @@
 import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { PullRequest } from "@kixel-ai/quest-core";
+import type { PullRequest } from "@kixel-ai/quest-core/forge";
 import { type Calling, callingSession } from "../sys/session";
 import { acquire, unlock, waiting } from "../sys/state-io";
 import { digest, writeObject } from "../sys/user-config";

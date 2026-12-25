@@ -3,24 +3,20 @@
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { FINDERS, type Finder } from "@kixel-ai/quest-core/breakage";
 import {
-	causedByItem,
-	DECIDERS,
-	decisions,
-	FINDERS,
-	type Finder,
 	InputError,
-	lookup,
 	type PullRequest,
-	patternError,
 	pullFiles,
 	pullView as pullViewed,
 	Refusal,
-	SEVERITIES,
-	type Severity,
 	type Status,
 	status as statusShown,
-} from "@kixel-ai/quest-core";
+} from "@kixel-ai/quest-core/forge";
+import { patternError } from "@kixel-ai/quest-core/paths";
+import { causedByItem, DECIDERS, decisions } from "@kixel-ai/quest-core/pr-body";
+import { lookup } from "@kixel-ai/quest-core/ready";
+import { SEVERITIES, type Severity } from "@kixel-ai/quest-core/reviews";
 import { GitHubReader, reading } from "@kixel-ai/quest-github/client";
 import { openPullFiles } from "@kixel-ai/quest-github/files";
 import { pullRequestStatuses } from "@kixel-ai/quest-github/status";
@@ -28,7 +24,7 @@ import { pullView } from "@kixel-ai/quest-github/view";
 import { s } from "@kixel-ai/quest-protocol/schema";
 import { type Command, Option } from "commander";
 import { OWN_MERGE, runsFromCheckout, runsFromHead } from "../ci/own-build";
-import { classifyBot } from "../pr/bot";
+import { botAction, classifyBot } from "../pr/bot";
 import { resolvePulls, same, target, upstream } from "../pr/claims";
 import { parsePull, requireRemote } from "../pr/github";
 import { forgetHold } from "../pr/hold-owners";
@@ -49,13 +45,19 @@ import { runawaySessionSignal } from "../telemetry/health";
 import { oneLine, positiveInteger, positiveSeconds } from "./arguments";
 import { type Cli, DOCS, FORGE_WRITES, JsonOption, PR_ARGUMENT, UsageError } from "./cli";
 
+/** The exit codes of a `quest pr` command that only reads. */
+const READ_EXITS = "Exits 0 when done, 2 for invalid arguments, and 1 for other failures.";
+
+/** The exit codes of one that writes, which may be refused. */
+const WRITE_EXITS = "Exits 0 when done, 3 when refused, 2 for invalid arguments, and 1 for other failures.";
+
 const OWNERSHIP =
 	"One session works on a PR at a time, marked by its quest:active label. Inside an agent session these commands find " +
 	"the hold it took by themselves; --token names one another session handed over, or yours outside an agent session. " +
 	"A command refuses a PR another session holds, a merged or closed one, and a draft its starter still holds (no " +
 	"## Waiting section). quest pr status shows the holder's token; releasing a stale hold is the user's choice.\n\n" +
 	FORGE_WRITES +
-	"Exits 0 when done, 3 when refused, 2 for invalid arguments, and 1 for other failures.\n\n" +
+	`${WRITE_EXITS}\n\n` +
 	`${DOCS}/pull-requests.md#own-a-pull-request`;
 
 const TOKEN = "Hold token, instead of the one this session took";
@@ -451,7 +453,7 @@ function registerLand(cli: Cli, pr: Command): void {
 		.option("--rebase", "Rebase and merge")
 		.option(
 			"--auto",
-			"Record a coordinator auto-merge pick (default: manual). Refuses a PR labeled quest:awaiting-pick",
+			"Record a coordinator auto-merge pick (default: manual). Refuses a PR labeled quest:awaiting-pick or with a ## Waiting section",
 		)
 		.option("--direct", "Merge at once when repository auto-merge is disabled; wait for checks to pass first")
 		.action(
@@ -525,7 +527,8 @@ const RECORDED = ["maintainer", "afk", "afk-unsure", "agent", "triage"] as const
 
 /** Register `quest pr`. */
 export function registerPr(cli: Cli): void {
-	const { claimDependencies, located, print, printJson, program, pulls, readDeps, root, settle } = cli;
+	const { claimDependencies, located, outputs, print, printJson, program, pulls, readDeps, root, settle } = cli;
+	outputs.set("pr classify-bot", botAction);
 	const pr = program
 		.command("pr")
 		.summary("Read, open, edit, hold, and land pull requests")
@@ -533,7 +536,7 @@ export function registerPr(cli: Cli): void {
 			"Hold, hand back, and land pull requests, and read, open, edit, and comment on them and resolve their " +
 				"review threads, as gh pr does, with its flags.\n\n" +
 				FORGE_WRITES +
-				"Exits 0 when done, 3 when refused, 2 for invalid arguments, and 1 for other failures.",
+				WRITE_EXITS,
 		);
 	registerStatus(cli, pr);
 	registerHold(cli, pr);
@@ -541,9 +544,10 @@ export function registerPr(cli: Cli): void {
 	registerLand(cli, pr);
 	registerRelease(cli, pr);
 	pr.command("view")
+		.summary("Print a PR's title, body, comments, reviews, and review threads")
 		.description(
 			"Print a PR's title, body, comments, reviews, and review threads, resolved ones included. Each post " +
-				"follows a -- line, as a header line and its text.",
+				`follows a -- line, as a header line and its text.\n\n${READ_EXITS}`,
 		)
 		.argument("<pr>", PR_ARGUMENT)
 		.addOption(new JsonOption(pullViewed, "Print a deterministic JSON object"))
@@ -560,10 +564,11 @@ export function registerPr(cli: Cli): void {
 			);
 		});
 	pr.command("list")
+		.summary("List the upstream's open PRs with every path each changes")
 		.description(
 			"List the upstream's open PRs with every path each changes, one `file <url> <path>` line per path, " +
 				"so a grep for a path names the PRs changing it. --json adds each PR's draft, merge, hold, and " +
-				"review state, and since when and why it is idle. Fails rather than list incompletely.",
+				`review state, and since when and why it is idle. Fails rather than list incompletely.\n\n${READ_EXITS}`,
 		)
 		.addOption(new JsonOption(s.array(pullFiles), "Print a deterministic JSON array"))
 		.action((options: { json?: boolean }) => {
@@ -586,8 +591,10 @@ export function registerPr(cli: Cli): void {
 		.description(
 			"Judge from GitHub alone whether a Dependabot update may request its own landing, " +
 				"and print {action} as JSON: request_landing, or writer_handoff with its reason when a maintainer must " +
-				"land it. It hands off commits Dependabot did not make, protected and denied paths, and a base with " +
-				"neither a merge queue nor a required check. Exits 1 for any other author, a fork, a moved head, or an incomplete file list.\n\n" +
+				"land it; `quest schema pr classify-bot` prints its fields. It hands off commits Dependabot did not make, protected and denied paths, and a base with " +
+				"neither a merge queue nor a required check. \n\n" +
+				"Exits 0 for either action, 2 for invalid arguments, and 1 for other failures, such as any other author, a " +
+				"fork, a moved head, or an incomplete file list.\n\n" +
 				`${DOCS}/pull-requests.md#land-bot-pull-requests`,
 		)
 		.argument("<pr>", PR_ARGUMENT)
@@ -615,7 +622,7 @@ export function registerPr(cli: Cli): void {
 					return { pull: pull!, result: await classifyBot(github, pull!, { head: options.head, deny }) };
 				})(),
 				({ pull, result }) => {
-					if (!options.githubOutput) return print(JSON.stringify(result));
+					if (!options.githubOutput) return printJson(botAction, result);
 					appendFileSync(output!, `request_landing=${result.action === "request_landing"}\n`);
 					if (result.action === "request_landing") return print("The update can request landing");
 					const url = `https://github.com/${pull.owner}/${pull.repo}/pull/${pull.number}`;
@@ -636,9 +643,10 @@ export function registerPr(cli: Cli): void {
 	bodyOptions(
 		pr
 			.command("create")
+			.summary("Open a PR from a branch already pushed")
 			.description(
 				"Open a PR from a branch already pushed to the remote and print its URL. A fork's PR opens on its " +
-					"upstream, as quest start finds it.",
+					`upstream, as quest start finds it.\n\n${WRITE_EXITS}`,
 			)
 			.requiredOption("-t, --title <title>", "Title")
 			.option("-B, --base <branch>", "Branch to merge into (default: the upstream's default branch)")
@@ -681,7 +689,8 @@ export function registerPr(cli: Cli): void {
 	bodyOptions(
 		pr
 			.command("edit")
-			.description("Replace a PR's title, body, or both.")
+			.summary("Replace a PR's title, body, or both")
+			.description(`Replace a PR's title, body, or both.\n\n${WRITE_EXITS}`)
 			.argument("<pr>", PR_ARGUMENT)
 			.option("-t, --title <title>", "New title"),
 	).action((value: string, options: { title?: string; body?: string; bodyFile?: string }) => {
@@ -695,7 +704,8 @@ export function registerPr(cli: Cli): void {
 	bodyOptions(
 		pr
 			.command("comment")
-			.description("Comment on a PR, or reply in a review thread, and print the comment's URL.")
+			.summary("Comment on a PR, or reply in a review thread")
+			.description(`Comment on a PR, or reply in a review thread, and print the comment's URL.\n\n${WRITE_EXITS}`)
 			.argument("<pr>", PR_ARGUMENT)
 			.option("--thread <id>", "Reply in this review thread"),
 	).action((value: string, options: { thread?: string; body?: string; bodyFile?: string }) => {
@@ -707,17 +717,26 @@ export function registerPr(cli: Cli): void {
 		);
 	});
 	pr.command("decide")
+		.summary("Add a decision to a PR body, or settle an AFK (unsure) one")
 		.description(
 			"Add a decision to a PR body's ## Decisions, or with --settle-afk relabel an AFK (unsure) one as the " +
 				"maintainer's, and print the line. It edits the live body and leaves the rest of it alone.\n\n" +
 				"--comment also posts it as a `Maintainer decision:` comment and prints its URL. That comment holds the " +
 				"PR from landing until a new head or a reply answers it, so leave it off for a choice the head already " +
-				"implements.",
+				`implements.\n\n${WRITE_EXITS}`,
 		)
 		.argument("<pr>", PR_ARGUMENT)
-		.addOption(new Option("--by <who>", "Who decided").choices(RECORDED).makeOptionMandatory())
+		.addOption(
+			new Option("--by <who>", "Who decided; required without --settle-afk, which takes only maintainer, its default")
+				.choices(RECORDED)
+				.makeOptionMandatory(),
+		)
 		.option("--text <text>", "The decision, on one line; with --settle-afk, what replaces the AFK choice", oneLine)
-		.option("--settle-afk", "Settle the AFK (unsure) decision --index names")
+		.addOption(
+			new Option("--settle-afk", "Settle the AFK (unsure) decision --index names as the maintainer's").implies({
+				by: "maintainer",
+			}),
+		)
 		.option(
 			"--index <n>",
 			"Its place in ## Decisions, from 1; leave it out to list the unsettled ones",
@@ -767,6 +786,7 @@ export function registerPr(cli: Cli): void {
 			},
 		);
 	pr.command("park")
+		.summary("Fold a blocked draft back into its quest")
 		.description(
 			"Fold a blocked draft back into its quest. It keeps the draft's commits on parked/<quest>, opens a " +
 				"quest-park/* PR adding the draft's ## Waiting and ## Scheduled items to the quest, and lands that as quest pr " +
@@ -775,6 +795,7 @@ export function registerPr(cli: Cli): void {
 				"the same draft to finish a run that stopped, or to park a head pushed since.\n\n" +
 				"Refuses a PR that is ready, held, from a fork, or into another base, a draft without a ## Waiting " +
 				"section, and a base whose auto-merge no quest-land watches.\n\n" +
+				"Exits 0 when done, not landed included, 3 when refused, 2 for invalid arguments, and 1 for other failures.\n\n" +
 				`${DOCS}/pull-requests.md#park-a-blocked-draft`,
 		)
 		.argument("<pr>", PR_ARGUMENT)
@@ -803,10 +824,11 @@ export function registerPr(cli: Cli): void {
 			);
 		});
 	pr.command("caused-by")
+		.summary("Name the PR whose regression this one fixes or redoes")
 		.description(
 			"Add the PR whose regression this one fixes or redoes to its body's ## Caused by, replacing any line that " +
 				"names it for the same incident, and print the line. It " +
-				"edits the live body and leaves the rest of it alone.",
+				`edits the live body and leaves the rest of it alone.\n\n${WRITE_EXITS}`,
 		)
 		.argument("<pr>", PR_ARGUMENT)
 		.argument("<culprit>", "The PR at fault, as owner/repo#N")
@@ -861,7 +883,8 @@ export function registerPr(cli: Cli): void {
 			},
 		);
 	pr.command("resolve")
-		.description("Resolve review threads, each named by its ID as quest pr status prints it.")
+		.summary("Resolve review threads")
+		.description(`Resolve review threads, each named by its ID as quest pr status prints it.\n\n${WRITE_EXITS}`)
 		.argument("<pr>", PR_ARGUMENT)
 		.argument("<threads...>", "Review thread IDs")
 		.action((value: string, threads: string[]) => {
