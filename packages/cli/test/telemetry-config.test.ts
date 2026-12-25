@@ -184,7 +184,9 @@ test("an explicit opt-out takes effect before a malformed hooks file fails setup
 	await configure(env, { hostMetrics: true });
 	mkdirSync(env.CODEX_HOME, { recursive: true });
 	writeFileSync(join(env.CODEX_HOME, "hooks.json"), "not json");
-	expect(setup(env, "--no-host-metrics").code).toBe(1);
+	const result = setup(env, "--no-host-metrics");
+	expect(result.code).toBe(1);
+	expect(result.err).toMatch(/^quest: .*hooks\.json is not valid JSON: .*\n$/);
 	expect(hostMetricsEnabled(env)).toBe(false);
 });
 

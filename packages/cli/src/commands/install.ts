@@ -89,15 +89,15 @@ export function registerSetup(cli: Cli): void {
 						ask: process.stdin.isTTY ? ask : undefined,
 						say: print,
 					}),
-				),
-				() => {
+				).then(() => {
 					for (const target of targets()) {
 						const changes = setup(target);
 						for (const line of changes) print(line);
 						if (target.kind === "codex" && changes.length > 0)
 							print(`${target.path}: review and trust Quest's hooks with /hooks in Codex`);
 					}
-				},
+				}),
+				() => {},
 			);
 		});
 	command
