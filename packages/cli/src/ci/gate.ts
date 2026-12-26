@@ -587,8 +587,7 @@ interface Gated extends Pick<GateRun, "env" | "cancel" | "say"> {
 /** Admit the command unless nested, then run it under its deadline, noting what the logs need in `observed`. */
 async function gated(
 	command: string[],
-<<<<<<< HEAD
-	{ host = thisHost, timeout, tail, memory, run }: GateOptions,	
+	{ host = thisHost, timeout, tail, memory, run }: GateOptions,
 	{ env, nested, cancel, observed, say }: Gated,
 ): Promise<number> {
 	const priority = env[PRIORITY] === "1";

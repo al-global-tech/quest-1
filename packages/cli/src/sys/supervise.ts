@@ -253,15 +253,9 @@ export async function supervise(
 	command: string[],
 	env: NodeJS.ProcessEnv,
 	cancel: Cancellation,
-<<<<<<< HEAD
-	{ nested = false, unit, timeout, grace = CANCEL_GRACE, ...placement }: SuperviseOptions = {},
+	{ nested = false, unit, timeout, outputFile, grace = CANCEL_GRACE, ...placement }: SuperviseOptions = {},
 ): Promise<number> {
-	if (process.platform === "win32") return job(command, env, cancel, placement);
-=======
-	{ nested = false, unit, timeout, output, grace = CANCEL_GRACE }: SuperviseOptions = {},
-): Promise<number> {
-	if (process.platform === "win32") return job(command, env, cancel, output);
->>>>>>> origin/main
+	if (process.platform === "win32") return job(command, env, cancel, placement, outputFile);
 	const enclosing = env[SCOPE] && basename(env[SCOPE]);
 	const scope = ["systemd-run", "--user", "--scope", "--quiet", "--collect", `--unit=${basename(unit ?? "")}`].concat(
 		["--slice=background.slice", "--property=CPUWeight=100", "--property=KillSignal=SIGKILL"],
