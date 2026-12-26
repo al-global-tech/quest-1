@@ -1420,8 +1420,8 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				const cancel = canceller();
 				for (const unit of units) running.set(unit, cancel);
 				const files = task.workspace === "js" ? testFiles(units, listed!) : null;
-				const quick = isLight(task) || (files !== null && files <= SMALL_SUITE);
-				ready.push({ units, cancel, weight: Math.max(1, files ?? COMMAND_CPUS), quick });
+				const quick = isLight(task) || (files !== null && files <= SMALL_SUITE && !task.caches.includes("mbx"));
+				ready.push({ units, cancel, weight: files ?? COMMAND_CPUS, quick });
 				// Then the largest suites, which the run ends up waiting for.
 				ready.sort((a, b) => Number(b.quick) - Number(a.quick) || (a.quick ? 0 : b.weight - a.weight));
 			};
@@ -1657,9 +1657,10 @@ const isLight = (task: ManifestTask) =>
 	task.phase === "fast" && task.workspace !== "cargo" && !task.caches.includes("mbx");
 
 /** How many of the `listed` files are tests of the JS packages `units` name. */
-function testFiles(units: Unit[], listed: string[]): number {
+function testFiles(units: Unit[], listed: string[]): number | null {
 	const dirs = units.map((unit) => `${(unit.member as JsPackage).dir}/`);
-	return listed.filter((path) => isTestEntry(path) && dirs.some((dir) => path.startsWith(dir))).length;
+	const count = listed.filter((path) => isTestEntry(path) && dirs.some((dir) => path.startsWith(dir))).length;
+	return count === 0 ? null : count;
 }
 
 /** The workers this run's tasks share: what an enclosing task or the caller allows it in `QUEST_WORKERS`, or one per CPU. */

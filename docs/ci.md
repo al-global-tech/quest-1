@@ -201,9 +201,10 @@ Each task runs as if through [`quest gate`](gate.md), inside `quest test`'s own 
 so independent tasks start together and wait only for the host's room. A run
 asks for room for one task at a time: first `fast` tests and JS packages of at
 most 16 test files, which take seconds, then larger JS packages from the most test files
-down, then the rest as declared. A `fast` test reserves 1 GiB
-instead of a full command's memory, unless it is a Cargo workspace task or uses
-the `mbx` cache. "started" and a task's seconds count from its admission.
+down, then the rest as declared. A `fast` test or a small JavaScript suite with at most
+16 test files reserves 1 GiB instead of a full command's memory. Cargo workspace tasks
+and tasks using the `mbx` cache keep the full reservation. "started" and a task's
+seconds count from its admission.
 
 Each task gets `QUEST_WORKERS`, its weighted share of the host's workers beside the tasks
 running and ready as it starts, from 1 to the CPU count. JS packages share by their number of

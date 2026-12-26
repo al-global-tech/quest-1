@@ -49,8 +49,9 @@ come, first served, once all hold:
 - **Memory is available** for one command, 4 GiB or a quarter of a smaller
   host's memory, on top of as much for each command waiting ahead and a share for
   each admitted in the last minute, whose memory may not show yet, shrinking to
-  nothing over that minute. A `phase = "fast"` test [`quest test`](ci.md)
-  runs counts for 1 GiB instead. On macOS, a command
+  nothing over that minute. A `phase = "fast"` test or a small JavaScript suite with
+  at most 16 test files in [`quest test`](ci.md) counts for 1 GiB instead. Cargo
+  workspace tasks and tasks using the `mbx` cache keep the full reservation. On macOS, a command
   starts beside nothing else whatever memory reads, since macOS keeps little
   free and compresses or swaps instead.
 - **The CPUs are not saturated**, whatever saturates them, such as builds inside
