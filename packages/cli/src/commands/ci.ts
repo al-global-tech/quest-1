@@ -50,16 +50,17 @@ export function registerGate(cli: Cli): void {
 			"Time from admission, such as 90m, 2h, or 250ms (default: 55m; none for a nested gate)",
 			gateTimeout,
 		)
+		.option("--tail <lines>", "Print only the last lines of the command's output, once it ends", positiveInteger("tail"))
 		.option("--try", "With admit, exit 3 when busy instead of waiting")
 		.addOption(new Option("--probe", "With admit, print capacity JSON without reserving").conflicts("try"))
 		.argument("<command>", "Executable to run, admit to wait for room for a subagent, or status")
 		.argument("[args...]", "Arguments forwarded verbatim")
-		.action((command: string, args: string[], options: { timeout?: number; try?: boolean; probe?: boolean }) => {
+		.action((command: string, args: string[], options: { timeout?: number; tail?: number; try?: boolean; probe?: boolean }) => {
 			if (gateBoundary(questCommand(argv), 1) === null) {
 				const status = command === "status";
 				if (status && (args.length || Object.keys(options).length))
 					throw new UsageError("gate status takes no arguments; it prints what gate admit --probe does");
-				if (args.length || options.timeout !== undefined)
+			if (args.length || options.timeout !== undefined || options.tail !== undefined)
 					throw new UsageError("gate admit accepts only --try or --probe");
 				if (status || options.probe) {
 					settle(hostProbe(process.env), (probe) => printJson(hostProbeOutput, probe));
