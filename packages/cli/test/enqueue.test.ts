@@ -279,7 +279,7 @@ test("lands on a base whose manifest includes another, read too", async () => {
 });
 
 test.each([
-	["a base that includes a manifest it lacks", { manifest: '[repo]\ninclude = ["gone.toml"]\n' }, "no such file"],
+	["a base that includes a manifest it lacks", { manifest: '[repo]\ninclude = ["gone/quest.toml"]\n' }, "no such file"],
 	["a reader", { push: false }, "cannot push"],
 	["the PR's own build", { own: true }, "installed quest"],
 	["a base that opts out", { manifest: "[repo]\nauto_merge = false\n" }, "auto_merge = false"],
