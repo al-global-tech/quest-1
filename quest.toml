@@ -100,7 +100,7 @@ run = "shellcheck scripts/*/*.sh .github/actions/*/*.sh nix/*.sh examples/*/*.sh
 tags = ["test"]
 dev_shell = "test"
 tier = "gate"
-paths = ["scripts/nightly/", "scripts/records/", ".github/workflows/", "packages/cli/src/", "packages/cli/assets/", "packages/cli/package.json", "packages/cli/test/fixture.ts", "packages/core/src/", "packages/core/package.json", "packages/github/src/", "packages/github/package.json", "packages/protocol/src/", "packages/protocol/package.json", "scripts/release/", "scripts/shell.ts", "scripts/ci-alert.ts", "scripts/ci-alert.test.ts", "scripts/fast.ts", "scripts/fast.test.ts", "scripts/demo-svg.ts", "scripts/demo.test.ts", "design/demo.svg", "examples/export/", "packages/land/src/land-checks.ts", "scripts/nix-cache.test.ts", "scripts/queue-build.test.ts", "scripts/setup-mbx.test.ts", ".github/actions/queue-run/", ".github/actions/setup-mbx/"]
+paths = ["scripts/nightly/", "scripts/records/", ".github/workflows/", "packages/cli/src/", "packages/cli/assets/", "packages/cli/package.json", "packages/cli/test/fixture.ts", "packages/core/src/", "packages/core/package.json", "packages/github/src/", "packages/github/package.json", "packages/protocol/src/", "packages/protocol/package.json", "scripts/release/", "scripts/shell.ts", "scripts/bun-version.test.ts", "mise.toml", "mise.lock", "scripts/ci-alert.ts", "scripts/ci-alert.test.ts", "scripts/fast.ts", "scripts/fast.test.ts", "scripts/demo-svg.ts", "scripts/demo.test.ts", "design/demo.svg", "examples/export/", "packages/land/src/land-checks.ts", "scripts/nix-cache.test.ts", "scripts/queue-build.test.ts", "scripts/setup-mbx.test.ts", ".github/actions/queue-run/", ".github/actions/setup-mbx/"]
 inputs = ["package.json", "bun.lock", "packages/test-support/src/"]
 run = "bun test --timeout 300000 --path-ignore-patterns 'scripts/{boundaries,bun-run,docs}.test.ts' ./scripts/"
 
@@ -252,28 +252,30 @@ run = 'bun run --elide-lines=0 $QUEST_BUN_FILTERS test'
 "@kixel-ai/quest-cli" = ["scripts/test.ts", ".claude/skills/", ".agents/skills/", "justfile"]
 
 # The native Windows suite, which .github/workflows/windows.yml runs nightly through platform.yml, whose Bun, the one
-# that built quest there, runs it. Nix runs no gate test on Windows, so there `just check` and `just test` run its
-# check and test halves instead.
+# that built quest there, runs it. Its tests take the Bun mise.lock pins, so hosts and CI reuse each other's passes. Nix
+# runs no gate test on Windows, so there `just check` and `just test` run its check and test halves instead.
 [setup.windows-install]
-nix = false
+toolchain = "mise"
 os = ["windows"]
 run = "bun install --frozen-lockfile"
 
 [tests.windows-check]
 tags = ["check"]
 tier = "nightly"
-nix = false
+toolchain = "mise"
 os = ["windows"]
 after = ["windows-install"]
+cache = true
 run = "bun run check"
 
 # After the check, as one script ran both before, so the suite never competes with tsc for a small runner's CPU.
 [tests.windows-test]
 tags = ["test"]
 tier = "nightly"
-nix = false
+toolchain = "mise"
 os = ["windows"]
 after = ["windows-check"]
+cache = true
 run = """
 bun run test
 bun run build

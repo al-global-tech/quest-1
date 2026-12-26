@@ -57,3 +57,4 @@ jobs:
       head: ${{ inputs.head || '' }}
       windows-runner: ${{ matrix.arch == 'arm64' && 'windows-11-arm' || 'windows-2022' }}
       timeout-minutes: 20
+      no-cache: false

@@ -29,8 +29,9 @@ name: Platform
 #
 # A nightly runs every test (`--all`). A release gate, such as a `release`
 # branch's merge group, passes `base: ${{ github.event.merge_group.base_sha }}`
-# to run only the tests the change affects. A Windows test (`nix = false`)
-# installs its own tools, such as through a setup step it runs after.
+# to run only the tests the change affects. A Windows test takes its tools from
+# the repository's mise.lock (`toolchain = "mise"`), or with `nix = false`
+# installs its own, such as through a setup step it runs after.
 on:
   workflow_call:
     inputs:
@@ -62,7 +63,7 @@ on:
         required: true
         type: string
       no-cache:
-        description: Bypass the task-result caches. Set false to opt in on Linux and macOS when quest.toml sets [repo] task_cache.
+        description: Bypass the task-result caches. Set false to opt in when quest.toml sets [repo] task_cache; Windows only reads a public one.
         default: true
         type: boolean
       os:
@@ -210,6 +211,9 @@ jobs:
           mbx-access-key-id: ${{ secrets.MBX_ACCESS_KEY_ID }}
           mbx-secret-access-key: ${{ secrets.MBX_SECRET_ACCESS_KEY }}
           mbx-write: ${{ inputs.mbx-write }}
+      # For the repository's `toolchain = "mise"` tasks, since hosted Windows images have no mise.
+      - if: matrix.os == 'windows' && hashFiles('repo/mise.lock') != ''
+        uses: $/.github/actions/setup-mise
       # Nix doesn't run on Windows, so both run quest with the Bun its package.json pins.
       - uses: $/.github/actions/setup-bun
         with:
@@ -263,7 +267,7 @@ jobs:
         run: |
           args=(--tier "$TIER" --os "$OS" --report "$RUNNER_TEMP/quest-report")
           # A hosted runner never sees a pass again, so an uncached-for-writing run only reads Kixel Quest's cache.
-          if [ -n "$ONLY" ] || [ "$NO_CACHE" = true ] || [ "$OS" = windows ]; then args+=(--no-cache); else args+=(--no-local-cache); fi
+          if [ -n "$ONLY" ] || [ "$NO_CACHE" = true ]; then args+=(--no-cache); else args+=(--no-local-cache); fi
           if [ -n "$BASE" ]; then args+=(--base "$BASE"); else args+=(--all); fi
           if [ -n "$ONLY" ]; then args+=(--only "$ONLY"); fi
           quest test "${args[@]}"

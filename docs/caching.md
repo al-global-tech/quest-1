@@ -11,7 +11,7 @@ count says how many passes were cached. A hit writes the reports it recorded
 to the task's `junit` and `metrics` paths and under `--report`. A pass with a
 terminal JUnit failure or error is a cache miss.
 
-`cache` is on by default for a Nix test, with three exceptions:
+`cache` is on by default for a Nix or mise test, with three exceptions:
 
 - a test that others run `after`, since a cached pass restores none of the
   files it wrote
@@ -29,13 +29,17 @@ true` so its digest also names the host's instruction-set features: from
 `/proc/cpuinfo` on Linux, and `sysctl hw.optional` and `machdep.cpu` on
 macOS, less the kernel, hypervisor, and mitigation flags that vary across hosts
 taking the same paths. Its pass then replays only on such hosts, and `quest
-test` fails when it cannot read them. A task without Nix cannot set it.
+test` fails when it cannot read them, as on Windows. A `host` task cannot set
+it.
 
-A task without Nix is never cached, since nothing pins the host's toolchain.
+A task with `toolchain = "host"`, or `nix = false`, is never cached, since
+nothing pins the host's tools. One with [`toolchain =
+"mise"`](ci.md#pin-tools-with-mise) is, while Git tracks `mise.toml` and
+`mise.lock`.
 A cached task, and every task its digest covers through `after`, is keyed: it
-runs with only the variables its digest names or the dev shell sets, so nothing
-outside the digest reaches it, such as a `SECRET` the caller sets. A task
-without Nix has no digest, so a task after one is not cached.
+runs with only the variables its digest names or its toolchain sets, so nothing
+outside the digest reaches it, such as a `SECRET` the caller sets. A
+`host` task has no digest, so a task after one is not cached.
 
 List files the dev shells read in `[repo] shell`. Quest already includes
 `flake.nix`, `flake.lock`, and for derivation lookup, the root files
@@ -126,7 +130,9 @@ runs every task and records nothing.
 
 The digest a pass is recorded under covers:
 
-- the derivation of the task's `dev_shell`, from `nix path-info --derivation`
+- the derivation of the task's `dev_shell`, from `nix path-info --derivation`,
+  or for a mise task, the contents of `mise.toml` and `mise.lock` and the
+  version of mise
 - the task's `run`, `environment` with its `--env` variables, and report paths, and the host's OS and CPU
 - the caller's keyed variables above
 - the name and text of each Cargo configuration file, keyed by its origin at
@@ -182,7 +188,7 @@ crates that depend on them. A crate's own `benches/`, and examples, tests, or
 binaries whose source lies outside its directory (such as
 `test/interop/clients/rust/`), reach that crate alone, under `--only` too.
 `--all` and a change to the task's own table or `[repo]` in `quest.toml`, an `invalidate_all` path, the dev shell (`flake.nix`,
-`flake.lock`, or a `[repo] shell` path), or the root `Cargo.toml` take every
+`flake.lock`, or a `[repo] shell` path) or mise files the task uses, or the root `Cargo.toml` take every
 crate. A `Cargo.lock` change selects the crates whose resolved packages it
 adds, removes, or changes, with their dependents, and every crate when the base
 has no lockfile, either side does not parse as format 3 or 4, tables besides

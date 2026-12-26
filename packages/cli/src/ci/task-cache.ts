@@ -371,7 +371,7 @@ export function nixSystem(platform: NodeJS.Platform = process.platform, arch: st
 	const cpu = arch === "x64" ? "x86_64" : arch === "arm64" ? "aarch64" : null;
 	const os = platform === "linux" ? "linux" : platform === "darwin" ? "darwin" : null;
 	if (cpu === null || os === null)
-		throw new Error(`the task cache supports Nix on x64 and arm64 Linux and macOS, not ${arch} ${platform}`);
+		throw new Error(`quest supports Nix on x64 and arm64 Linux and macOS, not ${arch} ${platform}`);
 	return `${cpu}-${os}`;
 }
 

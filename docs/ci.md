@@ -16,6 +16,7 @@ shell = ["nix/", "bun.lock"]      # files the dev shell reads; a change here sel
 shell_env_cache = true            # set false if a custom shellHook reads untracked local files outside drvPath
 ci = true                         # set false to strip CI from every task that sets no ci of its own
 auto_merge = true                 # set false so every PR into this branch waits for a person to pick it
+toolchain = "nix"                 # what pins the tools of a task that does not say: nix, mise, or host; nix unless set
 
 [tests.lint]
 dev_shell = "rust"
@@ -33,7 +34,7 @@ paths = ["rs/", "Cargo.*"]
 exclude = ["rs/**/*.md"]          # never selects the task
 inputs = ["test/vectors/"]        # read outside paths, so selects it too
 caches = ["mbx"]                  # shared build caches a runner provisions
-os = ["linux", "macos"]           # default: linux and macos, or all three with nix = false
+os = ["linux", "macos"]           # default: linux and macos, or all three without Nix
 capabilities = ["kvm"]            # what a dispatcher routes the task's host on
 environment = { RUST_BACKTRACE = "1" }
 pass = ["GITHUB_STEP_SUMMARY"]    # the caller's, which a cached task also gets
@@ -51,7 +52,7 @@ parser = ["fixtures/parser/*.json"]  # read by parser and crates that depend on 
 [tests.windows]
 tier = "nightly"
 run = "cargo build --target x86_64-pc-windows-msvc"
-nix = false                       # runs on the host's own tools
+toolchain = "mise"                # tools from mise.toml and mise.lock; "host" (or nix = false) for the host's own
 os = ["windows"]
 
 [tests.soak]
@@ -112,7 +113,8 @@ exclusions, and a comment or `[fmt]` or `[land]` edit only the tests whose paths
 a path `[repo] shell` matches selects every Nix test and tests that depend
 on Nix tasks. Only tasks whose own paths or inputs match the change read its
 bytes. The rest name the dev shell by its derivation, so a change that leaves
-the shell alone takes their cached passes. So `[repo] shell` suits files the
+the shell alone takes their cached passes. A change to `mise.toml` or `mise.lock`
+likewise selects every mise test and those that depend on one. So `[repo] shell` suits files the
 flake evaluates, whose effect reaches the derivation; a file the shell's hook
 reads as it runs belongs in `invalidate_all` or the tasks' `inputs`. `--all` skips the diff. A run of `pr`,
 `gate`, `nightly`, or `release-gate` also runs the tiers before it, so the gate
@@ -189,8 +191,8 @@ each `after` entry names one. On this page, a task is either.
 Tests and setup steps can set `dev_shell = "rust"` to run in
 `devShells.<system>.rust`. Use a single attribute name starting with a letter
 or `_`, followed by letters, digits, `_` or `-`. Omit it for the default
-`nix develop` shell. A missing named shell fails the run. Tasks with
-`nix = false` cannot set `dev_shell`.
+`nix develop` shell. A missing named shell fails the run. Only a Nix task
+can set `dev_shell`.
 
 Each task's digest includes its own shell derivation and the digests of its
 `after` prerequisites. A Rust upgrade can therefore leave a JS pass intact
@@ -198,9 +200,10 @@ unless that task also depends on a step using the Rust shell. `[repo] shell`
 still selects every Nix task when the flake's inputs change.
 
 Each task runs through [`quest gate`](gate.md), so independent
-tasks start together and wait only for the host's room. A task that sets
-`nix = false` runs on the host's own tools; every other task needs the
-repository's `flake.nix`, a regular file, and runs in the task's selected
+tasks start together and wait only for the host's room. A task with
+`toolchain = "host"`, or its shorthand `nix = false`, runs on the host's own
+tools, and one with `toolchain = "mise"` on [the tools mise
+pins](#pin-tools-with-mise). Every other task needs the repository's `flake.nix`, a regular file, and runs in the task's selected
 shell. An uncached task runs directly when `quest test` is already inside
 that shell. Otherwise it uses the environment [the cache](caching.md#cached-passes)
 captured for that shell over the caller's whole environment. When there is
@@ -260,14 +263,15 @@ null for a setup step), under
 `include` for a GitHub Actions matrix, whose fields `quest schema test --query` prints:
 
 ```json
-{"include":[{"task":"codegen","os":"linux","tier":null,"tags":[],"after":[],"nix":true,"capabilities":[],"caches":[]},{"task":"test","os":"linux","tier":"gate","tags":[],"after":["codegen"],"nix":true,"capabilities":["kvm"],"caches":["mbx"]}]}
+{"include":[{"task":"codegen","os":"linux","tier":null,"tags":[],"after":[],"toolchain":"nix","capabilities":[],"caches":[]},{"task":"test","os":"linux","tier":"gate","tags":[],"after":["codegen"],"toolchain":"nix","capabilities":["kvm"],"caches":["mbx"]}]}
 ```
 
 `quest check` validates `quest.toml` beside the quest tree: every key and
 value, that each `after` names a test a run of the task's tier includes (the
 same or an earlier tier, or for a weekly test another weekly one) or a setup
 step that runs on every OS the task does, without a cycle, that no
-release-gating test runs after a `release_gate = false` one, and any root `flake.nix` it needs, as below.
+release-gating test runs after a `release_gate = false` one, and any root `flake.nix`, or
+`mise.toml` and `mise.lock`, it needs, as below.
 `@kixel-ai/quest-core/manifest` exports the parser, `parseQuestManifest`, with no
 Node or Nix dependency, so a service such as Kixel Quest can validate a
 manifest straight from a git tree. `quest check --no-stubs` skips this check.
@@ -277,8 +281,8 @@ feature that uses it:
 
 | `quest.toml` declares | Root `flake.nix` | Kixel Quest's binary cache in `nixConfig` |
 | --- | --- | --- |
-| Only `nix = false` tasks and `[fmt]`, or settings such as `[repo] auto_merge` | Not needed | Not needed |
-| A task or `[fmt]` without `nix = false`, or `[repo] shell` | Required | Only with `[repo] task_cache` |
+| Only `mise` and `host` tasks and `[fmt]`, or settings such as `[repo] auto_merge` | Not needed | Not needed |
+| A Nix task or `[fmt]`, or `[repo] shell` | Required | Only with `[repo] task_cache` |
 | `[repo] cache` | Required | Required |
 
 A required `flake.nix` must be a regular file. Where the binary cache is
@@ -295,6 +299,31 @@ nixConfig = {
   extra-trusted-public-keys = [ "nix.kixel.quest-2:VxG5pPqlpBKsAoH+pudaBvTehL5DRBbkMtblKZnK8qY=" ];
 };
 ```
+
+## Pin tools with mise
+
+`toolchain = "mise"` on a test, a setup step, `[fmt]`, or `[repo]` takes tools
+from [mise](https://mise.jdx.dev), for Windows, where Nix does not run, and for
+hosts without Nix. It needs mise on `PATH` and a tracked root `mise.toml` and
+`mise.lock`, both regular files:
+
+```sh
+mise use --pin bun@1.4.5
+mise lock --platform windows-x64,windows-arm64  # every platform the tasks run on
+```
+
+Each run first installs what the lockfile locks and the host lacks, then puts
+those tools ahead of the host's on `PATH`, behind only mbx's Cargo shim. A tool
+that the lockfile lacks, or lacks for this platform, or whose checksum differs
+fails the run before any task starts. mise reads only those two files: no user,
+system, parent, or `mise.local.toml` configuration, and none of the caller's
+`MISE_*` settings but its data, cache, and state directories and
+`MISE_GITHUB_TOKEN`. `mise.toml` may set only `min_version`, `settings`,
+`tasks`, `tool_alias`, and `tools`, and no setting that loads an environment,
+such as `env_file`: a task's variables go in its `environment`. A program that
+`mise.toml` does not name, such as Git Bash, still comes from the host, so pin
+every tool whose version can change a result. Use a mise at least as new as the
+one that wrote the lockfile, since an older one refuses a newer format.
 
 ## Changed paths
 

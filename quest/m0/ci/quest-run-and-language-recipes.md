@@ -15,7 +15,7 @@ Eliminate `justfile` duplication and `invalidate_all = ["justfile"]` cache busti
   - Any explicit `[tests.<name>]` with the same name overrides the generated recipe task cleanly, and `quest test --query` / `quest run` prints the expanded tasks transparently.
 - **Dogfood on `kixel-ai/quest`:** migrate `kixel-ai/quest`'s own `quest.toml` onto `[recipes]` + `[tasks.*]`, delete `kixel-ai/quest/justfile`, remove `just` from `devShells.test`/`devShells.server` and gate cancellation tests (replacing `just` child-process fixtures with `quest run` or shell scripts), and update `CONTRIBUTING.md`, `docs/ci.md`, and `docs/nix.md`. Keep `pkgs.just` available in `mkFlake`'s `default` shell (opt-out) until downstream repositories finish migrating, filing a follow-up to remove it once none depend on it.
 
-Non-goals: migrating downstream repositories in this PR (filed as follow-ups after this lands), changing `quest check` away from quest-tree validation, or integrating `mise` toolchains (owned by [mise-windows-toolchain-cache.md](/quest/m0/ci/mise-windows-toolchain-cache.md)).
+Non-goals: migrating downstream repositories in this PR (filed as follow-ups after this lands), changing `quest check` away from quest-tree validation, or changing `mise` toolchains ([`toolchain = "mise"`](/docs/ci.md#pin-tools-with-mise) already ships).
 
 ## Plan
 
@@ -29,7 +29,7 @@ Implementation guidance:
    - Parse `[tasks.<name>]` in the same namespace check (allowing a `[tasks.*]` entry to shadow built-in shorthand names like `fix` or `check`, while rejecting collisions with `[tests.*]`/`[setup.*]` unless explicitly overriding a `[recipes]`-generated task).
    - Parse `[recipes]` with `lint`, `rust`, `ts`, `python` accepting `true | false | { ... }` per-recipe config (e.g., `platforms`, `tier`, individual sub-check toggles, `exclude`, `dev_shell`). Keep `parseQuestManifest` pure by taking optional repository file-existence facts (e.g., `hasGithub`, `hasQuest`, `hasBiome`, `hasDenyToml`, `hasTaplo`) or expanding portable globs deterministically.
    - Ensure `[tests.*]` digest hashing completely ignores `[tasks.*]` entries so editing any interactive recipe never invalidates cached test passes.
-   - Support Windows/non-Nix task variants in `[recipes]` when `windows/*` is in the recipe's or repo's `platforms`, emitting `nix = false` (or `toolchain = "mise"` once [mise-windows-toolchain-cache.md](/quest/m0/ci/mise-windows-toolchain-cache.md) lands) tasks without shell-specific quoting traps.
+   - Support Windows/non-Nix task variants in `[recipes]` when `windows/*` is in the recipe's or repo's `platforms`, emitting `toolchain = "mise"` tasks (`"host"` where the repository has no `mise.lock`) without shell-specific quoting traps.
 2. **CLI `quest run` (`packages/cli/src/commands/ci.ts`, `packages/cli/src/ci/run.ts`):**
    - `quest run` (no task name) or `quest run --list` prints grouped descriptions of built-in shorthands, `[tasks.*]`, and `[tests.*]` (with `--json` and `quest schema run` support).
    - `quest run <task> [args...]` resolves built-ins (`check`, `test`, `gate`, `ci`, `fix`, `fmt`), `[tasks.*]`, `[tests.*]`, or `[setup.*]`. For `[tasks.*]` with `interactive = true`, attach `stdio: "inherit"`, forward positional arguments as `"$@"` in bash (on Unix and Windows Git Bash / PowerShell cleanly, without `just`'s `/dev/stdin` or `XDG_RUNTIME_DIR` quirks), enter the task's `dev_shell` (reusing the cached shell env delta when warm!), and run `after` setup prerequisites first.
@@ -45,7 +45,3 @@ Implementation guidance:
 ## Required
 
 - [Add multi-arch platforms, composable includes, artifact handoff, and static platform planning to quest.toml](/quest/m0/ci/multi-arch-manifest-and-artifacts.md) - provides `arch`/`platforms` and `include = [...]` sub-manifest support that `[tasks.*]` and `[recipes]` build on
-
-## Related
-
-- [Integrate mise lockfile toolchains for cacheable Windows and non-Nix tasks](/quest/m0/ci/mise-windows-toolchain-cache.md) - pairs with `[recipes]` for reproducible Windows execution
