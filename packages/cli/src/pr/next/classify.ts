@@ -60,7 +60,6 @@ export function classify(state: PullState, facts: NextFacts, tracked: boolean): 
 			tracked,
 			viewer: { login: facts.viewer, push: facts.push },
 			stall: state.stall,
-			trivial: state.trivial,
 			parking: parking(state, facts),
 		},
 		"triage",
@@ -70,10 +69,7 @@ export function classify(state: PullState, facts: NextFacts, tracked: boolean): 
 			? [
 					reason(
 						"gates_passed",
-						[
-							...(armedElsewhere(status) ? [`auto-merge is on ${status.autoMerge!.head}; disable it first`] : []),
-							...(state.trivial ? [`only trivial edits follow the review of ${status.reviewRecord!.head}`] : []),
-						].join("; ") || null,
+						armedElsewhere(status) ? `auto-merge is on ${status.autoMerge!.head}; disable it first` : null,
 					),
 				]
 			: [];

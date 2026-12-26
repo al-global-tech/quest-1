@@ -1,6 +1,5 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { type Doc, parse, type Size } from "@kixel-ai/quest-core/doc";
-import * as experiments from "@kixel-ai/quest-core/experiments";
 import type { PullFiles, Status } from "@kixel-ai/quest-core/forge";
 import { handBackWaits } from "@kixel-ai/quest-core/pr-body";
 import { commit } from "@kixel-ai/quest-core/test/git-history";
@@ -11,7 +10,7 @@ import * as trust from "@kixel-ai/quest-github/review-trust";
 import * as status from "@kixel-ai/quest-github/status";
 import type { HostProbe } from "../src/ci/probe";
 import type { ClaimDependencies, Upstream } from "../src/pr/claims";
-import { hostList, type ProbedHost, probeFleet, rankFleet, rankWork } from "../src/pr/fleet";
+import { hostList, type ProbedHost, probeFleet, rankFleet } from "../src/pr/fleet";
 import { logCompaction, saveLoop } from "../src/pr/loop";
 import { nextAction } from "../src/pr/next/action";
 import { reporter } from "../src/pr/next/checks";
@@ -68,7 +67,6 @@ type Given = Partial<Omit<Status, "checks">> & {
 	routine?: Routine | null;
 	parkable?: boolean;
 	recorded?: RecordedPull;
-	trivial?: boolean;
 	stall?: string;
 };
 
@@ -76,15 +74,7 @@ type Given = Partial<Omit<Status, "checks">> & {
 function pull(given: Given = {}, number = 1): PullState {
 	const { branch = "quest/m0/a", from = "o/r", body = "", files = ["src/a.ts"], sweep, checks, ...rest } = given;
 	const { waits = handBackWaits(body), resolvesThreads = false, workflows = [QUEUE_WORKFLOW], ...others } = rest;
-	const {
-		optOut = null,
-		routine = null,
-		parkable = true,
-		recorded = null,
-		trivial = false,
-		stall = null,
-		...status
-	} = others;
+	const { optOut = null, routine = null, parkable = true, recorded = null, stall = null, ...status } = others;
 	const url = `https://github.com/o/r/pull/${number}`;
 	return {
 		sweep: { number, url, files, changes: {}, headSha: HEAD, base: "main", idleSince: LATER, ...sweep },
@@ -96,7 +86,6 @@ function pull(given: Given = {}, number = 1): PullState {
 		routine,
 		parkable,
 		recorded,
-		trivial,
 		stall,
 		status: {
 			url,
@@ -309,12 +298,7 @@ const cases: [string, Given, string][] = [
 	[
 		"edits since the review",
 		{ reviewRecord: { state: "stale", head: OLD, localReview: true, askFirst: [] } },
-		"dispatch_review: stale_review",
-	],
-	[
-		"edits since the review proven trivial",
-		{ reviewRecord: { state: "stale", head: OLD, localReview: true, askFirst: [] }, trivial: true },
-		"merge_candidate: gates_passed",
+		"merge_candidate: gates_passed [trivial_edits]",
 	],
 	[
 		"edits since the review of a workflow PR",
@@ -526,19 +510,13 @@ const cases: [string, Given, string][] = [
 		"ask_human: auto_merge_off awaiting_pick",
 	],
 	[
-		"an unpicked PR changed trivially since its review and a manual dequeue",
+		"an unpicked PR changed since its review and a manual dequeue",
 		{
 			awaitingPick: true,
 			reviewRecord: { state: "stale", head: OLD, localReview: true, askFirst: [] },
-			trivial: true,
 			...stopped("manual", AT),
 		},
-		"ask_human: awaiting_pick manual_dequeue [manual_dequeue]",
-	],
-	[
-		"an unpicked PR changed since its review",
-		{ awaitingPick: true, reviewRecord: { state: "stale", head: OLD, localReview: true, askFirst: [] } },
-		"dispatch_review: stale_review",
+		"ask_human: awaiting_pick manual_dequeue [trivial_edits manual_dequeue]",
 	],
 	["an unpicked conflict", { awaitingPick: true, mergeable: "conflicting" }, "dispatch_iterate: conflict"],
 	[
@@ -761,7 +739,7 @@ test("no combination of facts makes a merge candidate past a mechanical gate", (
 		author: ["writer", "bot", "stranger"],
 		mergeable: ["mergeable", "conflicting", "unknown"],
 		failing: [null, "CI", "quest review"],
-		record: ["current", "no local reviewer", "diff-identical", "stale", "trivial since", "unknown", null],
+		record: ["current", "no local reviewer", "diff-identical", "stale", "unknown", null],
 		decisions: ["clear", "pending"],
 		body: bodies,
 		unsure: [0, 1],
@@ -780,13 +758,7 @@ test("no combination of facts makes a merge candidate past a mechanical gate", (
 					? null
 					: at.record === "no local reviewer"
 						? { state: "current", head: HEAD, localReview: false, askFirst: [] }
-						: {
-								state: at.record === "trivial since" ? "stale" : at.record,
-								head: OLD,
-								localReview: true,
-								askFirst: [],
-							},
-			trivial: at.record === "trivial since",
+						: { state: at.record, head: OLD, localReview: true, askFirst: [] },
 			decisions: at.decisions,
 			body: at.body,
 			waits: waits.get(at.body)!,
@@ -800,9 +772,7 @@ test("no combination of facts makes a merge candidate past a mechanical gate", (
 		states.push(pull(given, states.length + 1));
 		// The gates as /quest-merge and Merge picks state them, written apart from the planner's order.
 		const reviewed =
-			at.record === "current" ||
-			at.record === "diff-identical" ||
-			(at.record === "trivial since" && at.author === "writer");
+			at.record === "current" || at.record === "diff-identical" || (at.record === "stale" && at.author === "writer");
 		landable.push(
 			at.author !== "stranger" &&
 				at.mergeable === "mergeable" &&
@@ -855,37 +825,20 @@ test("ready quests start with their models, leaving out claims and naming open P
 const starts = (docs: Doc[]) =>
 	plan(facts({ docs, claims: [] })).flatMap((item) => (item.action === "dispatch_start" ? [item] : []));
 
-test("each entry carries the command its session records, every one with the PR's arm", () => {
+test("each entry carries the command its session records, with the arm on the first alone", () => {
+	// A path the writer A/B draws into its control arm.
 	const docs = tree({ "c.md": "" });
 	const listed = models.WRITERS.S;
-	spyOn(models, "questWriters").mockReturnValue({ role: "code", arm: "B", cohort: "s-try", models: listed });
 	expect(starts(docs)[0]!.models.map(({ routeCommand }) => routeCommand)).toEqual(
 		listed.map(
-			(each) =>
-				`quest records route --size S --harness ${each.harness} --model ${each.model} --effort ${each.effort} --role implementing --arm B --cohort s-try`,
+			(each, i) =>
+				`quest records route --size S --harness ${each.harness} --model ${each.model} --effort ${each.effort} --role implementing${i === 0 ? " --arm A --cohort s-opus-effort-down" : ""}`,
 		),
 	);
-});
-
-test("a start kept out of the writer A/B records the cohort it was kept out of on every entry", () => {
-	const cohort = experiments.ENDED_EXPERIMENTS.find(({ id }) => id === "s-opus-effort-down")! as experiments.Experiment<
-		"A" | "B"
-	>;
-	spyOn(experiments, "writerCohort").mockImplementation((size) => (size === "S" ? cohort : undefined));
-	const commands = (size: Size) =>
-		starts(tree({ "c.md": "\n## Role\n\n- advice\n" }, size))[0]!.models.map(({ routeCommand }) => routeCommand);
-	for (const command of commands("S")) {
-		expect(command).toEndWith(" --role implementing --excluded s-opus-effort-down");
-		const parsed = routeCommand().action(() => {});
-		parsed.parse(command.split(" ").slice(3), { from: "user" });
-		expect(routeOptions(parsed.opts(), parsed.opts().harness).routing).toMatchObject({
-			arm: null,
-			cohort: null,
-			experiments: { "s-opus-effort-down": "excluded" },
-		});
-	}
-	// No cohort enrolls XS.
-	for (const command of commands("XS")) expect(command).toEndWith(" --role implementing");
+	spyOn(models, "questWriters").mockReturnValue({ role: "code", arm: "B", cohort: "s-try", models: listed });
+	const [first, ...rest] = starts(docs)[0]!.models.map(({ routeCommand }) => routeCommand);
+	expect(first).toEndWith(" --arm B --cohort s-try");
+	for (const command of rest) expect(command).not.toMatch(/--arm|--cohort/);
 });
 
 test("a routing command parses back to the decision it names", () => {
@@ -933,34 +886,6 @@ function fleetOf(probes: ProbedHost[], body = "", size: Size = "S") {
 		excluded: excluded.map(({ host, why }) => `${host}: ${why}`),
 	};
 }
-
-test("gate admit --rank ranks probes for one dispatch as next --hosts does, and refuses what it cannot read", () => {
-	const [listed] = starts(tree({ "a.md": "" }, "M"));
-	const probes = [probed("loaded", { load: 20 }), probed("idle"), probed("mac", { os: "macos" })];
-	const work = {
-		action: "dispatch_start",
-		size: "M",
-		models: listed!.models,
-		arm: listed!.arm,
-		cohort: listed!.cohort,
-		hosts: { os: ["linux"], arch: [], nix: false },
-	};
-	const rank = (hosts: unknown[], change: object = {}) =>
-		rankWork(JSON.stringify({ hosts, work: { ...work, ...change } }));
-	const fleet = rank([...probes, { host: "down", probe: null, error: "timed out" }]);
-	expect(fleet.ranked.map(({ host }) => host)).toEqual(["idle", "loaded"]);
-	expect(fleet.excluded.map(({ host }) => host)).toEqual(["mac", "down"]);
-	expect(fleet.ranked[0]!.routeCommand).toBe(listed!.models[0]!.routeCommand);
-	// Where platform does not matter, a host nobody could probe ranks last.
-	expect(rank([{ host: "down", probe: null }, probes[1]!], { hosts: null }).ranked.map(({ host }) => host)).toEqual([
-		"idle",
-		"down",
-	]);
-	expect(() => rank([probes[0]!, probes[0]!])).toThrow("give each host once");
-	expect(() => rank([{ host: "odd", probe: { ready: true } }])).toThrow("unreadable snapshot");
-	expect(() => rank(probes, { size: "XXL" })).toThrow("size");
-	expect(() => rankWork("nope")).toThrow();
-});
 
 const percent = (remainingPercent: number) => ({ remainingPercent, updatedAt: AT });
 const bad = (state: "missing" | "logged-out" | "unsupported" | "unavailable") => ({ state, error: "why" });
@@ -1025,28 +950,22 @@ test("SSH hides a macOS login and Codex's Windows sandbox, so neither excludes a
 });
 
 test("a host runs the first entry it can, naming those passed over, and ranks below one with room that runs a better entry", () => {
-	const [astra, opus, neon] = models.WRITERS.S;
-	spyOn(models, "questWriters").mockReturnValue({
-		role: "code",
-		arm: "A",
-		cohort: "s-try",
-		models: models.WRITERS.S,
-	});
-	const spent = { codex: percent(0) };
+	const [opus, astra, neon] = models.WRITERS.S;
+	const spent = { claude: percent(0) };
 	const { ranked, excluded } = fleetOf([
-		probed("opus", { quota: spent }),
+		probed("astra", { quota: spent }),
 		probed("full", { ready: false, reason: "queue" }),
 		// Its model has quota left, whatever the provider's total says.
-		probed("model", { load: 35, quota: { codex: { ...percent(0), models: { [astra!.model]: percent(5) } } } }),
-		probed("none", { quota: { ...spent, claude: percent(0) } }),
+		probed("model", { load: 35, quota: { claude: { ...percent(0), models: { [opus!.model]: percent(5) } } } }),
+		probed("none", { quota: { ...spent, codex: percent(0) } }),
 	]);
 	expect(ranked.map(({ host, entry }) => [host, entry])).toEqual([
 		["model", 0],
-		["opus", 1],
+		["astra", 1],
 		["full", 0],
 	]);
 	expect(ranked[1]!.routeCommand).toBe(
-		`quest records route --size S --harness claude --model ${opus!.model} --effort ${opus!.effort} --role implementing --arm A --cohort s-try --passed codex/${astra!.model}/${astra!.effort}=limited`,
+		`quest records route --size S --harness codex --model ${astra!.model} --effort ${astra!.effort} --role implementing --passed claude/${opus!.model}/${opus!.effort}=limited`,
 	);
 	expect(excluded).toHaveLength(1);
 	// Antigravity's small quota spreads its work: the most left first, then unknown.
@@ -1250,9 +1169,6 @@ test("base waits ask, wait, or start once every reference on the quest and its e
 		cleared: true,
 		arm: null,
 		cohort: null,
-		models: expect.arrayContaining([
-			expect.objectContaining({ routeCommand: expect.stringMatching(/ --role implementing$/) }),
-		]),
 		judge: [{ gate: "wait_cleared" }],
 		waits: [{ party: "moq-dev/moq" }],
 	});
@@ -1440,7 +1356,7 @@ test("an iterate lists its size's models, a running arm's entry first with its c
 	expect(first).toBe(routeLine("XS", entry, { role: "iterating", arm: "B", cohort: "m-try" }));
 	expect(rest).toEqual(
 		models.WRITERS.XS.filter((each) => !models.sameEntry(each, entry)).map((each) =>
-			routeLine("XS", each, { role: "iterating", arm: "B", cohort: "m-try" }),
+			routeLine("XS", each, { role: "iterating" }),
 		),
 	);
 	expect(iterate(conflict)).toMatchObject({ arm: null, cohort: null });
@@ -1616,9 +1532,10 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 	spyOn(trust, "reviewStatuses").mockResolvedValue([
 		{ oid: HEAD, status: { state: "FAILURE", createdAt: "2026-12-23T00:00:00Z" } },
 	]);
-	spyOn(status, "pullRequestStatuses").mockImplementation(async (pulls) =>
-		pulls.map(({ number }) => pull(number === 1 ? failing : {}, number).status!),
-	);
+	spyOn(status, "pullRequestStatuses").mockImplementation(async (pulls) => {
+		asked.push(...pulls.map(({ number }) => number));
+		return pulls.map(({ number }) => pull(number === 1 ? failing : {}, number).status!);
+	});
 	const stalls = async (progress: RecordedPull["progress"]) => {
 		const answer = { holds: [], writers: [known.writers, known.writers], progress: [progress, progress] };
 		return (await gathered(() => Response.json(answer), ingest)).pulls.map(({ stall }) => stall);
@@ -1664,6 +1581,7 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 		listed.filter(({ number }) => numbers.includes(number)),
 	);
 	const between = spyOn(github, "pullsBetween").mockImplementation(async () => [6]);
+	let env: NodeJS.ProcessEnv = { XDG_CONFIG_HOME: tempDir() };
 	const naming = async (...numbers: number[]) => {
 		asked.length = 0;
 		reads.length = 0;
@@ -1683,7 +1601,8 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 			{
 				reader: async () => client,
 				warn: (line: string) => warnings.push(line),
-				env: { XDG_CONFIG_HOME: tempDir() },
+				env,
+				fetch: async () => Response.json({ holds: [], writers: [known.writers], progress: [stalled.progress] }),
 			} as never,
 		);
 	};
@@ -1698,6 +1617,15 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 	expect(one).toMatchObject({ only: [1, 3, 5], docs, claims: [], waiting: [] });
 	expect(sweep).not.toHaveBeenCalled();
 	expect(holders).not.toHaveBeenCalled();
+	// A held PR named first leaves the stalled one after it matched with its own status.
+	history.splice(2, 1);
+	const unnamed = env;
+	env = ingest;
+	expect((await naming(3, 1)).pulls.map(({ sweep, stall }) => [sweep.number, stall])).toEqual([
+		[3, null],
+		[1, why],
+	]);
+	env = unnamed;
 	// A parking PR and the draft it parks each bring the other in, since either decides the other's action.
 	expect((await naming(6)).pulls.map(({ sweep }) => sweep.number)).toEqual([6, 8]);
 	expect(between).not.toHaveBeenCalled();

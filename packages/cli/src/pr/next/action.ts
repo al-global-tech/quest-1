@@ -1,6 +1,7 @@
 // What `quest next` prints: its actions, their reasons, and the gates it leaves to the coordinator.
 
 import { hostsNamed, QUEST_ROLES, SIZES } from "@kixel-ai/quest-core/doc";
+import { status as shownStatus } from "@kixel-ai/quest-core/forge";
 import { TRIAGE_BLOCKERS } from "@kixel-ai/quest-core/pr-policy";
 import { ARMS } from "@kixel-ai/quest-core/record";
 import { ASK_FIRST } from "@kixel-ai/quest-core/reviews";
@@ -27,6 +28,8 @@ export const JUDGE = {
 		"No base quest covers it: is it more than a clear bug, test, or docs fix, with no maintainer pick?",
 	plan_choices: "Was every kept quest and choice in it picked, as Merge picks requires?",
 	flagged_decisions: "Does a Maintainer: entry in ## Decisions settle each item in ## Review?",
+	trivial_edits:
+		"Is every commit since the reviewed head trivial, as /quest-merge defines it? If not, run /quest-review.",
 	queue_only_checks: "Do the workflow triggers show that each unreported required check runs only on queue candidates?",
 	landing_stopped: "Did a push or rerun since the queue dropped it fix why? If not, run /quest-iterate.",
 	manual_dequeue: "Did the maintainer take it out of the queue? If so, it needs their new pick.",
@@ -74,6 +77,8 @@ const common = {
 	hosts: s.nullable(hostsNamed),
 	/** With `--hosts`, where a `dispatch_*` action may run, best first. */
 	fleet: s.optional(fleet),
+	/** What `quest status` reads of the PR, for one named to `quest next`. */
+	status: s.optional(shownStatus),
 };
 
 const routedModel = s.object({ ...model.shape, routeCommand: s.string() });
@@ -81,7 +86,7 @@ const routedModel = s.object({ ...model.shape, routeCommand: s.string() });
 /** One entry that can run a start or iterate, with the command its session records the routing with. */
 export type RoutedModel = Infer<typeof routedModel>;
 
-/** What runs a start or iterate, the first entry the writer A/B `arm`'s own when there is one. */
+/** What runs a start or iterate, the first entry in the writer A/B `arm` when there is one. */
 const routed = {
 	size: s.enum(SIZES),
 	arm: s.nullable(s.enum(ARMS)),
