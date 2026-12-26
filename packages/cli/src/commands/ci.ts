@@ -50,43 +50,53 @@ export function registerGate(cli: Cli): void {
 			"Time from admission, such as 90m, 2h, or 250ms (default: 55m; none for a nested gate)",
 			gateTimeout,
 		)
-		.option("--tail <lines>", "Print only the last lines of the command's output, once it ends", positiveInteger("tail"))
+		.option(
+			"--tail <lines>",
+			"Print only the last lines of the command's output, once it ends",
+			positiveInteger("tail"),
+		)
 		.option("--try", "With admit, exit 3 when busy instead of waiting")
 		.addOption(new Option("--probe", "With admit, print capacity JSON without reserving").conflicts("try"))
 		.argument("<command>", "Executable to run, admit to wait for room for a subagent, or status")
 		.argument("[args...]", "Arguments forwarded verbatim")
-		.action((command: string, args: string[], options: { timeout?: number; tail?: number; try?: boolean; probe?: boolean }) => {
-			if (gateBoundary(questCommand(argv), 1) === null) {
-				const status = command === "status";
-				if (status && (args.length || Object.keys(options).length))
-					throw new UsageError("gate status takes no arguments; it prints what gate admit --probe does");
-			if (args.length || options.timeout !== undefined || options.tail !== undefined)
-					throw new UsageError("gate admit accepts only --try or --probe");
-				if (status || options.probe) {
-					settle(hostProbe(process.env), (probe) => printJson(hostProbeOutput, probe));
+		.action(
+			(
+				command: string,
+				args: string[],
+				options: { timeout?: number; tail?: number; try?: boolean; probe?: boolean },
+			) => {
+				if (gateBoundary(questCommand(argv), 1) === null) {
+					const status = command === "status";
+					if (status && (args.length || Object.keys(options).length))
+						throw new UsageError("gate status takes no arguments; it prints what gate admit --probe does");
+					if (args.length || options.timeout !== undefined || options.tail !== undefined)
+						throw new UsageError("gate admit accepts only --try or --probe");
+					if (status || options.probe) {
+						settle(hostProbe(process.env), (probe) => printJson(hostProbeOutput, probe));
+						return;
+					}
+					const deps = processAdmission(process.env, warn);
+					const cancel = interrupts();
+					settle(
+						admission
+							.admit(deps, cancel.signal, { tryOnly: options.try })
+							.then(
+								(admitted) => (admitted ? 0 : 3),
+								(error: unknown) => {
+									if (cancel.signal.aborted) return cancelled(cancel.signal);
+									throw error;
+								},
+							)
+							.finally(cancel.close),
+						(code) => code,
+					);
 					return;
 				}
-				const deps = processAdmission(process.env, warn);
-				const cancel = interrupts();
-				settle(
-					admission
-						.admit(deps, cancel.signal, { tryOnly: options.try })
-						.then(
-							(admitted) => (admitted ? 0 : 3),
-							(error: unknown) => {
-								if (cancel.signal.aborted) return cancelled(cancel.signal);
-								throw error;
-							},
-						)
-						.finally(cancel.close),
-					(code) => code,
-				);
-				return;
-			}
-			if (options.probe) throw new UsageError("--probe requires gate admit");
-			if (options.try) throw new UsageError("--try requires gate admit");
-			settle(gate([command, ...args], options), (code) => code);
-		});
+				if (options.probe) throw new UsageError("--probe requires gate admit");
+				if (options.try) throw new UsageError("--try requires gate admit");
+				settle(gate([command, ...args], options), (code) => code);
+			},
+		);
 }
 
 /** Add `--unit`'s `<name>` or `<task>:<name>` to `previous`, by task, a bare name under null. */

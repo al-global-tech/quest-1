@@ -90,7 +90,8 @@ function plan(root: string, args: readonly string[], docs: readonly Source[]): M
 	const destArg = args[args.length - 1];
 	const dest = treePath(root, destArg);
 	const into = exists(root, dest) && statSync(join(root, dest)).isDirectory();
-	if (args.length > 2 && !into) throw new InputError(`${destArg} must be an existing directory to move several paths into`);
+	if (args.length > 2 && !into)
+		throw new InputError(`${destArg} must be an existing directory to move several paths into`);
 	const tracked = git(root, ["ls-files", "-z", "--", "quest"]).split("\0").filter(Boolean);
 	const moves: (Move & { fromArg: string; toArg: string })[] = args.slice(0, -1).map((fromArg) => {
 		const from = treePath(root, fromArg);
@@ -314,7 +315,8 @@ function treePath(root: string, arg: string): string {
 	const tree = normalize(arg.replace(/^\/(?=quest(\/|$))/, ""));
 	const path =
 		tree === "quest" || tree.startsWith("quest/") ? tree : relative(resolve(root), resolve(arg)).split(sep).join("/");
-	if (path !== "quest" && !path.startsWith("quest/")) throw new InputError(`${arg} is not under ${under(root, "quest")}`);
+	if (path !== "quest" && !path.startsWith("quest/"))
+		throw new InputError(`${arg} is not under ${under(root, "quest")}`);
 	return path;
 }
 
