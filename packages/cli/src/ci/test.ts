@@ -765,7 +765,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	};
 	// A shell no digest names has only uncached tasks, which still enter it from the disk's capture.
 	const deltas = new Map([...shells].map(([name, { delta }]) => [name, delta]));
-	if (useCache && explained === undefined)
+	if (useCache && explained === undefined && which("nix", taskEnv) !== undefined)
 		await Promise.all(
 			shellNames((task) => !shells.has(task.devShell!)).map(async (name) => {
 				const drvPath = await shellDrv(name);
@@ -1213,7 +1213,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	const cancel = interrupts();
 	let failFastKill: ReturnType<typeof setTimeout> | undefined;
 	/** Pass a first signal on to each task's command, and stop everything it started on a second. */
-	const signalAll = (signal: NodeJS.Signals) => {
+	const signalAll = (signal: NodeJS.Signals | symbol) => {
 		for (const each of new Set(running.values())) {
 			if (each.signal.aborted) each.force();
 			else each.stop(signal);
@@ -1274,7 +1274,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				io.stderr(`quest: ${unit.name} ${outcome}${line}\n`);
 				if (outcome === "failed" && options.failFast && !stopping) {
 					stopping = true;
-					signalAll("SIGTERM");
+					signalAll(Symbol("fail-fast"));
 					failFastKill = setTimeout(() => signalAll("SIGTERM"), options.grace ?? CANCEL_GRACE);
 				}
 			};
@@ -1447,7 +1447,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				const flushes: (() => void)[] = [];
 				let started: number | undefined;
 				const code = await (io.gate ?? gate)(command(batch, runtime), {
-					memory: isLight(task) ? LIGHT_MEMORY : undefined,
+					memory: queued.quick ? LIGHT_MEMORY : undefined,
 					run: {
 						cwd: top,
 						env: envOf(batch, runtime),
@@ -1664,13 +1664,10 @@ function workerLimit(env: NodeJS.ProcessEnv): number {
 	return Number(given);
 }
 
-/**
- * The workers `own` starts with, from one to `limit`: its part by weight, beside every batch in `active`, of two workers
- * per CPU, as the gate's slots allow, since tests also wait on I/O and the smaller batches soon leave theirs.
- */
+/** The workers `own` starts with, from one to `limit`: its weighted share beside every batch in `active`. */
 export function workerShare(limit: number, own: { weight: number }, active: { weight: number }[]): number {
 	const total = active.reduce((sum, { weight }) => sum + weight, 0);
-	return Math.min(limit, Math.max(1, Math.floor((2 * limit * own.weight) / total)));
+	return Math.min(limit, Math.max(1, Math.floor((limit * own.weight) / total)));
 }
 
 /** What a task is cached and reported by: the task itself, or one crate or package of a workspace task. */

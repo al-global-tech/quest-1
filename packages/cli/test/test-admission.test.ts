@@ -173,9 +173,9 @@ test.if(posix)("a failure stops the tasks still waiting for room, leaving no tic
 	expect(out.tickets).toEqual([]);
 });
 
-test("two workers per CPU are shared by weight, from one to the limit each", () => {
+test("host workers are shared by weight, from one to the limit each", () => {
 	const batches = [84, 28, 18, 4, 4, 1].map((weight) => ({ weight }));
-	expect(batches.map((own) => workerShare(32, own, batches))).toEqual([32, 12, 8, 1, 1, 1]);
+	expect(batches.map((own) => workerShare(32, own, batches))).toEqual([19, 6, 4, 1, 1, 1]);
 	expect(workerShare(32, batches[0]!, [batches[0]!])).toBe(32);
 	expect(workerShare(1, batches[5]!, batches)).toBe(1);
 });
@@ -192,7 +192,7 @@ test.if(posix)("each task gets its share of the workers, and all of them once it
 	const out = await run(dir, { ...admitted, QUEST_WORKERS: "12" });
 	expect(out.code, out.stderr).toBe(0);
 	expect(out.stdout.split("\n").sort()).toEqual(
-		["", "a      | 8", "alone  | 12", "b      | 8", "c      | 8", "pinned | 2"].sort(),
+		["", "a      | 4", "alone  | 12", "b      | 4", "c      | 4", "pinned | 2"].sort(),
 	);
 	const host = await run(dir, admitted, { only: ["alone"] });
 	expect(host.stdout).toContain(`alone | ${availableParallelism()}\n`);

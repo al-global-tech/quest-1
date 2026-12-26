@@ -205,7 +205,7 @@ down, then the rest as declared. A `fast` test reserves 1 GiB
 instead of a full command's memory, unless it is a Cargo workspace task or uses
 the `mbx` cache. "started" and a task's seconds count from its admission.
 
-Each task gets `QUEST_WORKERS`, its share of two workers per CPU beside the tasks
+Each task gets `QUEST_WORKERS`, its weighted share of the host's workers beside the tasks
 running and ready as it starts, from 1 to the CPU count. JS packages share by their number of
 test files, and any other task counts as four. Pass it to the test runner, such as
 `bun test --parallel=$QUEST_WORKERS`, so concurrent suites do not each start a
