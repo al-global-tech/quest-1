@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { INGEST } from "@kixel-ai/quest-protocol/ingest";
 import { ingestTokens, ownerIds } from "@kixel-ai/quest-server/auth";
-import { owners } from "@kixel-ai/quest-server/main";
+import { owners, repositoryNames } from "@kixel-ai/quest-server/main";
 import { ciPost, ciRun, DOTTED_TOKEN, digest, ingestServer, QUERY_TOKEN, QUEST_ID, record, TOKEN } from "./server";
 
 const server = ingestServer();
@@ -77,4 +77,8 @@ test("ingest token lists name each holder by GitHub login, user ID, and host", (
 	);
 	expect(ownerIds("")).toEqual(new Map());
 	for (const bad of ["kixel-ai", "kixel-ai:0", "a:1,A:2"]) expect(() => ownerIds(bad)).toThrow();
+	expect(repositoryNames("")).toEqual([]);
+	expect(repositoryNames(" Org/Tool.kit, org/other_repo ,")).toEqual(["org/tool.kit", "org/other_repo"]);
+	for (const list of ["org", "org/", "/repo", "org/a/b", "org/ok,org/it's", "https://github.com/org/repo"])
+		expect(() => repositoryNames(list), list).toThrow(/is not an owner\/repo/);
 });
