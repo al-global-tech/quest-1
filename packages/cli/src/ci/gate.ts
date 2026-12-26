@@ -3,16 +3,21 @@
 // are not saturated. The gate then owns the command's descendants until they stop (see sys/supervise.ts).
 import { spawnSync } from "node:child_process";
 import {
+	closeSync,
 	existsSync,
+	fstatSync,
+	mkdtempSync,
+	openSync,
 	readdirSync,
 	readFileSync,
 	readlinkSync,
+	readSync,
 	rmSync,
 	statSync,
 	utimesSync,
 	writeFileSync,
 } from "node:fs";
-import { availableParallelism, cpus, freemem, hostname, loadavg, totalmem } from "node:os";
+import { availableParallelism, cpus, freemem, hostname, loadavg, tmpdir, totalmem } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isCommandName } from "@kixel-ai/quest-core/command";
@@ -472,6 +477,8 @@ interface GateOptions {
 	timeout?: number;
 	/** The host's capacity; this host's when omitted. */
 	host?: Host;
+	/** Hold output back and print only this many trailing lines. */
+	tail?: number;
 	/** The memory it reserves in bytes, when less than one command's. */
 	memory?: number;
 	/** The run this gate is part of, which `quest gate` alone has none of. */
@@ -580,7 +587,8 @@ interface Gated extends Pick<GateRun, "env" | "cancel" | "say"> {
 /** Admit the command unless nested, then run it under its deadline, noting what the logs need in `observed`. */
 async function gated(
 	command: string[],
-	{ host = thisHost, timeout, memory, run }: GateOptions,
+<<<<<<< HEAD
+	{ host = thisHost, timeout, tail, memory, run }: GateOptions,	
 	{ env, nested, cancel, observed, say }: Gated,
 ): Promise<number> {
 	const priority = env[PRIORITY] === "1";
@@ -619,13 +627,14 @@ async function gated(
 		const inner: NodeJS.ProcessEnv = { ...env, ...run?.admitted(), [ADMITTED]: "1" };
 		// mbx otherwise takes its configured priority, which agents' hosts may lower.
 		if (priority) inner.MBX_SCHEDULER_PRIORITY ??= "normal";
-		const status = await supervise(command, inner, cancel, {
+		const status = await tailed(tail, (output) => supervise(command, inner, cancel, {
 			cwd: run?.cwd,
-			output: run?.output,
+			output: output === undefined ? run?.output : undefined,
+				outputFile: output,
 			nested,
 			unit,
 			timeout,
-		});
+		}));
 		if (!cancel.signal.aborted) return status;
 	} catch (error) {
 		// Only a wait for admission ends in an error by being cancelled.
@@ -637,6 +646,43 @@ async function gated(
 		clearTimeout(grace);
 	}
 	return cancel.signal.reason === EXPIRED ? 124 : cancelled(cancel.signal);
+}
+
+/** Run `work` with a file for its output, printing the last `lines` of it however the run ends, or without one. */
+async function tailed(lines: number | undefined, work: (output?: number) => Promise<number>): Promise<number> {
+	if (lines === undefined) return work();
+	const directory = mkdtempSync(join(tmpdir(), "quest-gate-"));
+	try {
+		// Appending, so a command that reopens and truncates /dev/stderr leaves no hole before its next line.
+		const output = openSync(join(directory, "output"), "a+");
+		try {
+			return await work(output);
+		} finally {
+			process.stdout.write(lastLines(output, lines));
+			closeSync(output);
+		}
+	} finally {
+		rmSync(directory, { recursive: true, force: true });
+	}
+}
+
+/** The last `lines` lines of the open `file`, read back from its end, since a build's output may not fit in memory. */
+function lastLines(file: number, lines: number): Buffer {
+	const chunks: Buffer[] = [];
+	let found = 0;
+	for (let end = fstatSync(file).size; end > 0; ) {
+		const chunk = Buffer.alloc(Math.min(end, 64 * 1024));
+		readSync(file, chunk, 0, chunk.length, end - chunk.length);
+		// The newline that ends the file starts no line after it.
+		let at = chunks.length === 0 && chunk.at(-1) === 10 ? chunk.length - 1 : chunk.length;
+		while (at > 0) {
+			at = chunk.lastIndexOf(10, at - 1);
+			if (at >= 0 && ++found === lines) return Buffer.concat([chunk.subarray(at + 1), ...chunks]);
+		}
+		chunks.unshift(chunk);
+		end -= chunk.length;
+	}
+	return Buffer.concat(chunks);
 }
 
 /** Print each reason a gate waits for, again only when its place changes, so a caller can tell a draining queue from a hang. */

@@ -230,6 +230,8 @@ export interface SuperviseOptions extends Placement {
 	unit?: string;
 	/** The caller's deadline in milliseconds, past which systemd ends the scope even if this process was killed. */
 	timeout?: number;
+	/** An open file that takes the command's stdout and stderr instead of the caller's. */
+	outputFile?: number;
 	/** How many milliseconds what outlives a Ctrl-C has to finish. */
 	grace?: number;
 }
@@ -251,9 +253,15 @@ export async function supervise(
 	command: string[],
 	env: NodeJS.ProcessEnv,
 	cancel: Cancellation,
+<<<<<<< HEAD
 	{ nested = false, unit, timeout, grace = CANCEL_GRACE, ...placement }: SuperviseOptions = {},
 ): Promise<number> {
 	if (process.platform === "win32") return job(command, env, cancel, placement);
+=======
+	{ nested = false, unit, timeout, output, grace = CANCEL_GRACE }: SuperviseOptions = {},
+): Promise<number> {
+	if (process.platform === "win32") return job(command, env, cancel, output);
+>>>>>>> origin/main
 	const enclosing = env[SCOPE] && basename(env[SCOPE]);
 	const scope = ["systemd-run", "--user", "--scope", "--quiet", "--collect", `--unit=${basename(unit ?? "")}`].concat(
 		["--slice=background.slice", "--property=CPUWeight=100", "--property=KillSignal=SIGKILL"],
@@ -267,6 +275,7 @@ export async function supervise(
 	const child = spawn(file!, args, {
 		...placed(placement),
 		env: unit ? { ...env, [SCOPE]: unit } : env,
+		stdio: outputFile === undefined ? placed(placement).stdio : ["inherit", outputFile, outputFile],
 		detached: true,
 	});
 	const read = reading(child, placement);
@@ -319,9 +328,10 @@ export async function job(
 	env: NodeJS.ProcessEnv,
 	cancel: Cancellation,
 	placement: Placement = {},
+	outputFile?: number,
 ): Promise<number> {
 	const [[file, ...args], stub] = stubbed(command, env);
-	const child = spawn(file!, args, { ...placed(placement), env: stub });
+	const child = spawn(file!, args, { ...placed(placement), env: stub, ...(outputFile === undefined ? {} : { stdio: ["inherit", outputFile, outputFile] }) });
 	const read = reading(child, placement);
 	const unfollow = follow(
 		cancel,

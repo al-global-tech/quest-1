@@ -85,6 +85,16 @@ The error names each reviewer that could not run, such as
 A seat's new model, as when a higher level seats another, settles the open
 findings of the one it replaces.
 
+`--if-needed` first asks whether a round is due, and otherwise prints why not and `next done`.
+None is when a review with nothing open counts on the pushed head, and nothing it flagged awaits a `Maintainer:`
+entry in `## Decisions` naming each `## Review` item's `path:line` (a contributor's PR must have nothing flagged), or when such a
+writer's PR has since gained only edits proven inert: documentation (`docs/`, a README, a
+changelog, none of them under a fixture or template directory), or whole-line prose comments and blank lines in a script whose compiled output is
+unchanged. Anything else runs the round, such as a comment a tool reads (`@ts-ignore`,
+`biome-ignore`), another language's comments, whitespace, rules, skills, quests, and agent instructions such as `docs/AGENTS.md`, and every
+edit to a PR that touches `.github/workflows/` or `.github/actions/`, and any edit after a later round failed. `quest next` takes the
+same proof as a `merge_candidate`.
+
 A quest branch takes its quest's size, read from the base branch's tip so a
 change cannot lower its own review; any other PR, such as a skill's own, takes
 the `Size:` line of the `## Models` record in its open PR's body, and a PR with
@@ -153,14 +163,17 @@ with the base's tip, so a branch behind its base draws no findings on code the
 base gained since, which a diff against its tip shows as reverted.
 The first round explores the change once. Each reviewer gets the range and a file
 of its diff, written with flags that keep the checkout's config and the head's
-`.gitmodules` and `.gitattributes` from hiding a change, Quest's shared
-review rules (`packages/cli/assets/REVIEW.md`), the base's `REVIEW.md`, if any
-(which adds to them and takes precedence), and any earlier findings and responses up front. It
-also asks the reviewer to name each contract the change alters and search past
+`.gitmodules` and `.gitattributes` from hiding a change, the base's agent instructions for the
+subdirectories it touches, and any earlier findings and responses up front.
+What stays the same across PRs goes in the system or developer instructions instead, where the
+prompt cache keeps it from one review to the next: Quest's shared review rules
+(`packages/cli/assets/REVIEW.md`), the rating scales, the base's root `AGENTS.md` and `CLAUDE.md`, and its
+`REVIEW.md`, if any (which adds to the shared rules and takes precedence). They
+also ask the reviewer to name each contract the change alters and search past
 the diff for the dependents left on the old one. `codex exec --output-schema`
 reads the change and reports the verdict in the same turn. Claude Code runs
-`/code-review <effort> <merge-base>...HEAD`, then reports in the same session
-without reading the change again. Both must confirm they reviewed this head.
+`/code-review <effort> <merge-base>...HEAD`, which Claude Code (2.1.261 or later) runs in a sub-agent given the
+same instructions, then reports in the same session without reading the change again. Both must confirm they reviewed this head.
 Quest rejects empty output and JSON verdicts with missing, invalid or negative
 confirmation or a zero score without findings. Only an explicit `reviewed=false`
 lets another reviewer take over for an incomplete verdict. The local `skipped` line
@@ -204,6 +217,13 @@ token's holder cannot push to), Quest warns and does the same. Other
 failures, including any other HTTP 4xx, invalid configuration and malformed
 results, stop the review.
 
+The same answer carries what other hosts' reviews of the PR settled and left open.
+A round drops this clone's findings that another host settled, and also settles those the
+latest run on another host left open, posting each outcome to the round that raised
+it. When either changes the list, the round first stops and prints every open
+finding with its new number, and takes `--responses` only once it has. `--new` drops
+the other host's findings too, and `--accept` takes none of them.
+
 ### Claude Code's sandbox
 
 Every Bash command a Claude reviewer or its subagents run is confined by Claude Code's own sandbox (`bwrap` on
@@ -246,7 +266,7 @@ Every
 prompt lists the findings the branch settled without a fix, those refuted and
 those the maintainer accepted, with their reasons, so no reviewer reports them
 again, but never a `Security pass:` one; `--new` keeps that list. A later round starts a fresh CLI session and checks only
-what changed since the last round's head and its findings (with the review rules and
+what changed since the last round's head and its findings (with
 earlier finding descriptions in the prompt) when nothing but the head changed: the same
 model, effort, and base, a merge base the last round's covers, as when the base moved on,
 the same applicable `AGENTS.md`, `CLAUDE.md`, shipped shared review rules, and `REVIEW.md`,
@@ -305,7 +325,8 @@ Claude Code and Codex, and that Antigravity obeys the [hook](agents.md) `quest s
 if any of them is missing or fails, and ends with each one's exact `--version` and status. The base is fetched first, since
 the sandbox has no network. The reviewer follows the base's `AGENTS.md` and `CLAUDE.md`, at the
 root and in each directory holding a changed path, never the checkout's, so a
-change cannot instruct its own reviewer. Quest's shared review rules always come first and set the default adversarial
+change cannot instruct its own reviewer. Claude Code attaches no file that a prompt names as `@path`, such as an
+`@AGENTS.md` import, which would bring in the checkout's copy. Quest's shared review rules always come first and set the default adversarial
 stance; the base's `REVIEW.md` is optional, adds repo-specific rules, and takes
 precedence where they conflict.
 
@@ -431,6 +452,7 @@ live `quest status <pr>` shows as `security-pass clear` or
 PR from that SHA, copy flagged decisions and their reviewer seats into its
 `## Review`, add a [`Supersedes: #<original>`](pull-requests.md#supersede-a-pull-request)
 line, and link it from the original. Leave the contributor's branch untouched.
+[`quest takeover`](pull-requests.md#take-over-a-contributors-pr) does all of it but the flagged decisions.
 
 `--pr` excludes `--branch`. With `--accept` it verifies the PR
 and uses its saved rounds without creating a worktree.
