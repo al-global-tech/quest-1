@@ -12,16 +12,17 @@ import { BASH_MAX_TIMEOUT_MS, CLAUDE_ENV, CLAUDE_HOOKS, settingsPath } from "../
 import { CODEX_HOOK_COMMAND, CODEX_HOOKS, CODEX_POLL_RULE } from "../src/quest/hooks/codex";
 import { compactedNotice, hook, LOADED_NOTE, RUNAWAY_ROTATION_NOTICE, resumeNotice } from "../src/quest/hooks/dispatch";
 import { hookState, setup, targets } from "../src/quest/hooks/settings";
-import { CONTEXT_LIMIT, HOOK_COMMAND, PACKS_HOOK_COMMAND } from "../src/quest/hooks/shared";
+import { CONTEXT_LIMIT, HOOK_COMMAND } from "../src/quest/hooks/shared";
 import type { Target } from "../src/quest/hooks/types";
 import { CHECKED_CONTEXT, RULES, USER_ASKED } from "../src/quest/rules";
 import { init } from "../src/quest/setup";
 import { CONTEXT } from "../src/quest/skills";
 import { noteBranch, readRole, readRouting, readStarted, saveRole, saveStarted } from "../src/review/routing";
+import * as sysGit from "../src/sys/git";
 import { cacheRunawaySessions } from "../src/telemetry/health";
 import * as release from "../src/telemetry/release";
 import { cachedStale, staleRelease } from "../src/telemetry/release";
-import { initRepository, run, tempDir } from "./fixture";
+import { initRepository, onTestEnd, run, tempDir } from "./fixture";
 
 afterEach(() => {
 	mock.restore();
@@ -58,10 +59,7 @@ test("setup creates the settings file with the timeout and every hook, then chan
 		});
 	}
 	expect(settings.hooks).toEqual(groups);
-	expect(settings.hooks.SubagentStart).toEqual([
-		{ hooks: [ours] },
-		{ hooks: [{ type: "command", command: PACKS_HOOK_COMMAND }] },
-	]);
+	expect(settings.hooks.SubagentStart).toEqual([{ hooks: [ours] }]);
 	expect(settings.hooks.SessionEnd).toEqual([{ hooks: [{ ...ours, timeout: 60 }] }]);
 	const written = readFileSync(path, "utf8");
 	expect(written.endsWith("}\n")).toBe(true);
@@ -94,7 +92,7 @@ test("setup keeps other settings and hooks in place", () => {
 	const settings = read(path);
 	expect(Object.keys(settings)).toEqual(["theme", "hooks", "env"]);
 	expect(settings.hooks.SessionStart[0]).toEqual(theirs);
-	expect(settings.hooks.SessionStart).toHaveLength(3);
+	expect(settings.hooks.SessionStart).toHaveLength(2);
 	expect(setup(claude(path), { remove: true })).toHaveLength(3);
 	expect(read(path)).toEqual({ theme: "dark", hooks: { SessionStart: [theirs] }, env: { A: "1" } });
 });
@@ -106,7 +104,10 @@ test("setup replaces an earlier version's entries, including one sharing a group
 		path,
 		JSON.stringify({
 			hooks: {
-				SessionStart: [{ matcher: "startup", hooks: [ours] }],
+				SessionStart: [
+					{ matcher: "startup", hooks: [ours] },
+					{ matcher: "startup", hooks: [{ type: "command", command: "quest hook --packs" }] },
+				],
 				PreToolUse: [{ matcher: "Bash", hooks: [theirs, ours] }],
 			},
 		}),
@@ -117,10 +118,7 @@ test("setup replaces an earlier version's entries, including one sharing a group
 		{ matcher: "Bash", hooks: [theirs] },
 		{ matcher: "Bash|AskUserQuestion|mcp__t3-code__delegate_task", hooks: [ours] },
 	]);
-	expect(settings.hooks.SessionStart).toEqual([
-		{ matcher: CLAUDE_HOOKS[0]!.matcher, hooks: [ours] },
-		{ matcher: CLAUDE_HOOKS[0]!.matcher, hooks: [{ type: "command", command: PACKS_HOOK_COMMAND }] },
-	]);
+	expect(settings.hooks.SessionStart).toEqual([{ matcher: CLAUDE_HOOKS[0]!.matcher, hooks: [ours] }]);
 	expect(setup({ ...claude(path), hooks: [{ event: "Stop" }] })).toEqual([`${path}: installed Quest's hooks`]);
 	expect(Object.keys(read(path).hooks)).toEqual(["PreToolUse", "Stop"]);
 });
@@ -300,12 +298,10 @@ test.each(["SessionStart", "SubagentStart"])("%s adds the rules in a repository 
 	expect(JSON.parse(hook({ hook_event_name: event, cwd, source: "compact" }))).toEqual({
 		hookSpecificOutput: { hookEventName: event, additionalContext: LOADED_NOTE + CONTEXT },
 	});
-	// No root manifest names a language, so the packs hook adds nothing.
-	expect(hook({ hook_event_name: event, cwd, source: "compact" }, { env: {}, packs: true })).toBe("");
 });
 
 test.each(["SessionStart", "SubagentStart"])(
-	"%s adds the primary language packs for the root's manifests: Claude Code's in a hook of its own, Codex's beside the rules",
+	"%s adds the primary language packs for the root's manifests: in one output beside the rules",
 	(event) => {
 		const cwd = checkout(`${REFERENCE_LINE}\n`);
 		const root = dirname(dirname(cwd));
@@ -316,24 +312,20 @@ test.each(["SessionStart", "SubagentStart"])(
 		mkdirSync(join(root, "package.json"));
 		const input = { hook_event_name: event, cwd, source: "compact" };
 		const packs = contextPacks(["nix", "rust"]);
-		expect(JSON.parse(hook(input, { env: {}, packs: true }))).toEqual({
-			hookSpecificOutput: { hookEventName: event, additionalContext: packs },
-		});
-		expect(JSON.parse(hook(input)).hookSpecificOutput.additionalContext).toBe(LOADED_NOTE + CONTEXT);
+		expect(JSON.parse(hook(input)).hookSpecificOutput.additionalContext).toBe(`${LOADED_NOTE}${CONTEXT}\n${packs}`);
 		expect(JSON.parse(hook(input, { env: {}, codex: true })).hookSpecificOutput.additionalContext).toBe(
 			`${LOADED_NOTE}${CONTEXT}\n${CODEX_POLL_RULE}\n${packs}`,
 		);
-		expect(hook({ ...input, cwd: checkout(null) }, { env: {}, packs: true })).toBe("");
+		expect(hook({ ...input, cwd: checkout(null) })).toBe("");
 	},
 );
 
-test("the rules and every primary language pack each fit Claude Code's per-hook context cap", () => {
+test("the rules and every primary language pack together fit Claude Code's per-hook context cap", () => {
 	// The stub note's longest form, as a checkout with drifted stubs adds it.
 	const note = 450;
-	expect(LOADED_NOTE.length + CONTEXT.length + note).toBeLessThan(CONTEXT_LIMIT);
 	const languages = CONTEXT_PACKS.filter((pack) => pack.manifests).map((pack) => pack.name);
 	expect(languages).toEqual(["nix", "python", "rust", "ts"]);
-	expect(contextPacks(languages).length).toBeLessThan(CONTEXT_LIMIT);
+	expect(LOADED_NOTE.length + CONTEXT.length + note + 1 + contextPacks(languages).length).toBeLessThan(CONTEXT_LIMIT);
 });
 
 test("a new session or subagent keeps its origin's GitHub repositories and branch while its transcript stays", () => {
@@ -1037,6 +1029,86 @@ test("Antigravity's PreToolUse denies exactly what Claude Code's does, naming th
 	expect(denied).toBeLessThan(commands.length);
 });
 
+test("PreToolUse checks a command that reaches into a Quest repository from outside one, in every harness", () => {
+	const quest = checkout(`${REFERENCE_LINE}\n`).replaceAll("\\", "/");
+	const other = checkout(null).replaceAll("\\", "/");
+	const cwd = checkout(null);
+	const env = sampled().env;
+	const savedHome = process.env.HOME;
+	onTestEnd(async () => {
+		if (savedHome === undefined) delete process.env.HOME;
+		else process.env.HOME = savedHome;
+	});
+	process.env.HOME = dirname(quest);
+	const spawned = spyOn(sysGit, "git");
+	const denials = (command: string, args: Record<string, unknown> = {}) => {
+		const call = { hook_event_name: "PreToolUse", cwd, session_id: "s1", tool_name: "Bash", tool_input: { command } };
+		const agy = agyHook(agyInput(cwd, "run_command", { CommandLine: command, ...args }), env);
+		return {
+			claude: hook(call, { env }).includes('"deny"'),
+			codex: hook(call, { env, codex: true }).includes('"deny"'),
+			agy: agy !== "" && agyDenial(agy) !== "",
+		};
+	};
+	const all = (denied: boolean) => ({ claude: denied, codex: denied, agy: denied });
+	for (const command of [
+		`git -C ${quest} rebase main`,
+		`git -C ${dirname(quest)} -C deep rebase main`,
+		`cd ${quest} && git rebase main`,
+		`cd -P "${quest}" && git status && git rebase main`,
+		`cd ${dirname(quest)} && cd deep && git rebase main`,
+		`cd ${quest} && (cd ${other} && ls); git rebase main`,
+		"cd ~/deep && git rebase main",
+		"cd && git rebase main",
+		`bash -c "cd ${quest} && git rebase main"`,
+		`cd ${quest} && bash -c "git rebase main"`,
+		`cd ${quest} && gh run view 1 --job 2 --log`,
+		`cd ${quest} && quest gate pkill node`,
+		`quest --root ${quest} check && pkill node`,
+		`quest --root=${quest} check && pkill node`,
+		...(process.platform === "win32"
+			? [`cd ${quest.replace(/^([a-z]):/i, (_, drive: string) => `/${drive.toLowerCase()}`)} && git rebase main`]
+			: []),
+	])
+		expect([command, denials(command)]).toEqual([command, all(true)]);
+	for (const command of [
+		"git rebase main",
+		`git -C ${other} rebase main`,
+		`cd ${other} && git push --force origin a`,
+		`quest --root ${other} check && pkill node`,
+		"cd $repo && git rebase main",
+		// Nothing here runs git, gh, or quest.
+		`cd ${quest} && pkill node`,
+		`cd ${quest} && git status`,
+		`echo "git -C ${quest}"; git rebase main`,
+	])
+		expect([command, denials(command)]).toEqual([command, all(false)]);
+	// Antigravity's call can start in a directory of its own.
+	expect(denials("git rebase main", { Cwd: quest })).toEqual({ claude: false, codex: false, agy: true });
+	expect(spawned).not.toHaveBeenCalled();
+});
+
+test("PreToolUse judges a push from outside a Quest repository by the default branch of the one it reaches", () => {
+	const quest = initRepository();
+	writeFileSync(join(quest, "AGENTS.md"), `${REFERENCE_LINE}\n`);
+	execFileSync("git", ["-C", quest, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk"]);
+	const cwd = checkout(null);
+	const at = quest.replaceAll("\\", "/");
+	for (const [branch, denied] of [
+		["trunk", true],
+		["topic", false],
+	] as const)
+		for (const enter of [`cd ${at} && git commit -am x`, `cd -P ${at}`, `cd ${at}`]) {
+			const command = `${enter} && git push origin HEAD:refs/heads/${branch}`;
+			const call = { hook_event_name: "PreToolUse", cwd, session_id: "s1", tool_name: "Bash", tool_input: { command } };
+			expect([command, hook(call, sampled()).includes('"deny"')]).toEqual([command, denied]);
+			expect([command, agyHook(agyInput(cwd, "run_command", { CommandLine: command })) !== ""]).toEqual([
+				command,
+				denied,
+			]);
+		}
+});
+
 test("Antigravity's PreToolUse checks its question dialogs", () => {
 	const cwd = checkout(`${REFERENCE_LINE}\n`);
 	const call = (name: string, args: Record<string, unknown>) => agyHook(agyInput(cwd, name, args));
@@ -1357,8 +1429,8 @@ test("a compaction asks only the coordinator that owns the loop to rotate, and t
 	writeFileSync(transcript, "");
 	const loop = { command: "/quest-yolo m0", delegates: [], decisions: [], picks: [], afk: null, retries: {} };
 	const base = { cwd, transcript_path: transcript };
-	const start = (session_id: string, source: string, extra: object = {}, packs = false) => {
-		const text = hook({ ...base, hook_event_name: "SessionStart", session_id, source, ...extra }, { env, packs });
+	const start = (session_id: string, source: string, extra: object = {}) => {
+		const text = hook({ ...base, hook_event_name: "SessionStart", session_id, source, ...extra }, { env });
 		return text === "" ? "" : (JSON.parse(text).hookSpecificOutput.additionalContext as string);
 	};
 	/** With null tasks, a harness that lists none, as Codex. */
@@ -1374,10 +1446,9 @@ test("a compaction asks only the coordinator that owns the loop to rotate, and t
 	const lead = { harness: "claude", session: "lead", pid: null };
 	await saveLoop(cwd, lead, loop);
 
-	// Only a compaction of the session itself counts, once however many hooks its start runs.
+	// Only a compaction of the session itself counts, not a subagent's.
 	expect(start("lead", "resume")).not.toContain("has compacted");
 	start("lead", "compact", { agent_id: "child" });
-	start("lead", "compact", {}, true);
 	expect(stop()).toBe("");
 	expect(start("lead", "compact")).toContain(compactedNotice(1));
 	expect(start("lead", "resume")).toContain(compactedNotice(1));

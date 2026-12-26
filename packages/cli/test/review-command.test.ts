@@ -216,7 +216,7 @@ fakes("an audit reads a range in a private checkout and leaves no session, ref, 
 	});
 	const [call] = reviewed(s.calls());
 	expect(call!.cwd).not.toBe(repo);
-	expect(call!.stdin).toContain("BASE-REVIEW rule");
+	expect(call!.instructions).toContain("BASE-REVIEW rule");
 	expect(existsSync(call!.cwd)).toBe(false);
 	expect(git(repo, "worktree", "list").split("\n")).toHaveLength(1);
 	expect(git(repo, "for-each-ref")).toBe(refs);

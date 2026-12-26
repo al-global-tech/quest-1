@@ -5,10 +5,14 @@ import { SIZES, type Size } from "@kixel-ai/quest-core/doc";
 import { InputError, Refusal } from "@kixel-ai/quest-core/forge";
 import type { Routing } from "@kixel-ai/quest-core/record";
 import { ASK_FIRST_GATES } from "@kixel-ai/quest-core/reviews";
+import { readSnapshots } from "@kixel-ai/quest-github/hold";
+import { failedSince } from "@kixel-ai/quest-github/review-trust";
+import { pullRequestStatuses } from "@kixel-ai/quest-github/status";
 import { s } from "@kixel-ai/quest-protocol/schema";
 import { Argument, InvalidArgumentError, Option } from "commander";
 import { OWN_REVIEW, runsFromCheckout, runsFromHead } from "../ci/own-build";
 import { audit, auditRange } from "../review/audit";
+import { covered } from "../review/covered";
 import { ProviderRefusal, ReviewerUnavailableError, ReviewInputError, ReviewOutageError, skip } from "../review/errors";
 import { REVIEW_HARNESSES, type ReviewHarness } from "../review/harness";
 import {
@@ -82,32 +86,38 @@ const modelsOutput = s.array(
 );
 
 /** What `quest review --json` and `quest review accept --json` print. */
-const reviewOutput = s.object({
-	/** `done` or `respond` once GitHub attests the round, else `unrecorded`. */
-	disposition,
-	/** One per reviewer. */
-	rounds: s.array(round),
-	/** Every reviewer's findings across the branch's rounds. */
-	tallies: s.array(tally),
-	level: s.enum(SIZES),
-	skipped: s.array(skip),
-	/** The second reviewer the round skipped. */
-	unneeded: s.nullable(unneeded),
-	/** The branch's flagged decisions. */
-	decisions: s.array(flagged),
-	/** The `Ask first` gates the branch trips; null when a reviewer judged none. */
-	askFirst: s.nullable(s.array(s.enum(ASK_FIRST_GATES))),
-	/** The acceptance reason under `quest review accept`. */
-	accepted: s.nullable(s.string()),
-	/** Whether the review stopped converging, so the maintainer picks what comes next. */
-	stalled: s.boolean,
-	stallReason: s.nullable(s.string()),
-	/** Where the round was recorded, and any status GitHub lacks; null when `recordError` stopped it. */
-	record: s.nullable(recordOutcome),
-	/** Why recording failed, or null. */
-	recordError: s.nullable(s.string()),
-	next: s.string(),
-});
+/** What `--if-needed` prints when no round runs. */
+const coveredOutput = s.object({ covered: s.string(), next: s.string() });
+
+const reviewOutput = s.union(
+	s.object({
+		/** `done` or `respond` once GitHub attests the round, else `unrecorded`. */
+		disposition,
+		/** One per reviewer. */
+		rounds: s.array(round),
+		/** Every reviewer's findings across the branch's rounds. */
+		tallies: s.array(tally),
+		level: s.enum(SIZES),
+		skipped: s.array(skip),
+		/** The second reviewer the round skipped. */
+		unneeded: s.nullable(unneeded),
+		/** The branch's flagged decisions. */
+		decisions: s.array(flagged),
+		/** The `Ask first` gates the branch trips; null when a reviewer judged none. */
+		askFirst: s.nullable(s.array(s.enum(ASK_FIRST_GATES))),
+		/** The acceptance reason under `quest review accept`. */
+		accepted: s.nullable(s.string()),
+		/** Whether the review stopped converging, so the maintainer picks what comes next. */
+		stalled: s.boolean,
+		stallReason: s.nullable(s.string()),
+		/** Where the round was recorded, and any status GitHub lacks; null when `recordError` stopped it. */
+		record: s.nullable(recordOutcome),
+		/** Why recording failed, or null. */
+		recordError: s.nullable(s.string()),
+		next: s.string(),
+	}),
+	coveredOutput,
+);
 
 /** Register `quest models`. */
 export function registerModels(cli: Cli): void {
@@ -200,6 +210,7 @@ interface RunOptions {
 	fresh?: boolean;
 	accept?: string;
 	json?: boolean;
+	ifNeeded?: boolean;
 }
 
 /** Queues the sessions a review starts, for a records flush. */
@@ -246,10 +257,31 @@ function interruptible(cli: Cli, work: (signal: AbortSignal) => Promise<number>)
 
 /** Review or accept as `options` say, record it, and print the report. */
 async function runReview(cli: Cli, options: RunOptions, signal: AbortSignal): Promise<number> {
-	const { claimDependencies, out, postingDeps, print, printJson, root, warn } = cli;
+	const { claimDependencies, out, postingDeps, print, printJson, readDeps, root, warn } = cli;
 	const deps = claimDependencies(signal);
 	const selected = options.pr === undefined ? undefined : await selectPull(root(), options.pr, options.base, deps);
 	const github = { ...deps, selected };
+	if (options.ifNeeded) {
+		const named = ({ repository, number }: { repository: string; number: number }) => {
+			const [owner, repo] = repository.split("/") as [string, string];
+			return { owner, repo, number };
+		};
+		const why = await covered(
+			root(),
+			options,
+			github,
+			async (pull) => (await pullRequestStatuses([named(pull)], await readDeps(named(pull))))[0]!,
+			async (pull, reviewed) => failedSince(await deps.reader(named(pull)), named(pull), reviewed),
+			async (pull) => (await readSnapshots(await deps.reader(named(pull)), [named(pull)]))[0]!.body,
+		);
+		if (why !== null) {
+			const next = `next done: no round ran, since ${why}`;
+			if (options.json) printJson(coveredOutput, { covered: why, next });
+			else print(next);
+			return 0;
+		}
+	}
+
 	// Decided once, before the round: a PR's own build never records its own review, whatever it finds.
 	const own = runsFromCheckout(root(), out.entry) || (selected !== undefined && runsFromHead(selected.head, out.entry));
 	const sessions = sessionQueue(cli);
@@ -376,6 +408,7 @@ export function registerReview(cli: Cli): void {
 				"each finding, then checks those and what changed, skipping the second reviewer while the " +
 				"diff touches no file it has not read, unless the PR is a contributor's or changes " +
 				"workflows, actions, or CODEOWNERS. High and medium findings hold the head; notes do not. " +
+				"--if-needed first asks whether a round is due. None is when a review with nothing open or flagged counts on the pushed head, or when a writer's PR has since gained only documentation or comments.\n\n" +
 				"Reviews of one branch or PR take turns, and a rerun reuses each round a stopped run finished on the same head.\n\n" +
 				"The last line names your next step, which --json gives as disposition:\n" +
 				"  next respond   Fix or refute the findings, then run again with --responses\n" +
@@ -410,6 +443,12 @@ export function registerReview(cli: Cli): void {
 		)
 		.option("--responses <file>", "The author's responses to the last round's findings; - reads stdin")
 		.option("--new", "Start a new review session instead of resuming the branch's")
+		.addOption(
+			new Option(
+				"--if-needed",
+				"Run no round when a review counts on the pushed head, or only trivial edits follow one",
+			).conflicts(["new", "responses"]),
+		)
 		.option(
 			"--branch <name>",
 			"Branch whose review session to continue, instead of the checked-out one or its upstream",
