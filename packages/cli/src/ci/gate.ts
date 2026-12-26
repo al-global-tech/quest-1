@@ -626,14 +626,16 @@ async function gated(
 		const inner: NodeJS.ProcessEnv = { ...env, ...run?.admitted(), [ADMITTED]: "1" };
 		// mbx otherwise takes its configured priority, which agents' hosts may lower.
 		if (priority) inner.MBX_SCHEDULER_PRIORITY ??= "normal";
-		const status = await tailed(tail, (output) => supervise(command, inner, cancel, {
-			cwd: run?.cwd,
-			output: output === undefined ? run?.output : undefined,
+		const status = await tailed(tail, (output) =>
+			supervise(command, inner, cancel, {
+				cwd: run?.cwd,
+				output: output === undefined ? run?.output : undefined,
 				outputFile: output,
-			nested,
-			unit,
-			timeout,
-		}));
+				nested,
+				unit,
+				timeout,
+			}),
+		);
 		if (!cancel.signal.aborted) return status;
 	} catch (error) {
 		// Only a wait for admission ends in an error by being cancelled.

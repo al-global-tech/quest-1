@@ -325,7 +325,11 @@ export async function job(
 	outputFile?: number,
 ): Promise<number> {
 	const [[file, ...args], stub] = stubbed(command, env);
-	const child = spawn(file!, args, { ...placed(placement), env: stub, ...(outputFile === undefined ? {} : { stdio: ["inherit", outputFile, outputFile] }) });
+	const child = spawn(file!, args, {
+		...placed(placement),
+		env: stub,
+		...(outputFile === undefined ? {} : { stdio: ["inherit", outputFile, outputFile] }),
+	});
 	const read = reading(child, placement);
 	const unfollow = follow(
 		cancel,
