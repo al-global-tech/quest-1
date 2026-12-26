@@ -829,10 +829,11 @@ test("each entry carries the command its session records, with the arm on the fi
 	// A path the writer A/B draws into its control arm.
 	const docs = tree({ "c.md": "" });
 	const listed = models.WRITERS.S;
+	spyOn(models, "questWriters").mockReturnValue({ role: "code", arm: "A", cohort: "s-try", models: listed });
 	expect(starts(docs)[0]!.models.map(({ routeCommand }) => routeCommand)).toEqual(
 		listed.map(
 			(each, i) =>
-				`quest records route --size S --harness ${each.harness} --model ${each.model} --effort ${each.effort} --role implementing${i === 0 ? " --arm A --cohort s-opus-effort-down" : ""}`,
+				`quest records route --size S --harness ${each.harness} --model ${each.model} --effort ${each.effort} --role implementing${i === 0 ? " --arm A --cohort s-try" : ""}`,
 		),
 	);
 	spyOn(models, "questWriters").mockReturnValue({ role: "code", arm: "B", cohort: "s-try", models: listed });
@@ -950,14 +951,14 @@ test("SSH hides a macOS login and Codex's Windows sandbox, so neither excludes a
 });
 
 test("a host runs the first entry it can, naming those passed over, and ranks below one with room that runs a better entry", () => {
-	const [opus, astra, neon] = models.WRITERS.S;
-	const spent = { claude: percent(0) };
+	const [astra, opus, neon] = models.WRITERS.S;
+	const spent = { codex: percent(0) };
 	const { ranked, excluded } = fleetOf([
 		probed("astra", { quota: spent }),
 		probed("full", { ready: false, reason: "queue" }),
 		// Its model has quota left, whatever the provider's total says.
-		probed("model", { load: 35, quota: { claude: { ...percent(0), models: { [opus!.model]: percent(5) } } } }),
-		probed("none", { quota: { ...spent, codex: percent(0) } }),
+		probed("model", { load: 35, quota: { codex: { ...percent(0), models: { [astra!.model]: percent(5) } } } }),
+		probed("none", { quota: { ...spent, claude: percent(0) } }),
 	]);
 	expect(ranked.map(({ host, entry }) => [host, entry])).toEqual([
 		["model", 0],
@@ -965,7 +966,7 @@ test("a host runs the first entry it can, naming those passed over, and ranks be
 		["full", 0],
 	]);
 	expect(ranked[1]!.routeCommand).toBe(
-		`quest records route --size S --harness codex --model ${astra!.model} --effort ${astra!.effort} --role implementing --passed claude/${opus!.model}/${opus!.effort}=limited`,
+		`quest records route --size S --harness claude --model ${opus!.model} --effort ${opus!.effort} --role implementing --passed codex/${astra!.model}/${astra!.effort}=limited`,
 	);
 	expect(excluded).toHaveLength(1);
 	// Antigravity's small quota spreads its work: the most left first, then unknown.
