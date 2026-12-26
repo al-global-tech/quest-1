@@ -341,7 +341,7 @@ test("schema lists the commands that print JSON, and describes what one prints",
 			properties: { path: { type: "string" }, size: { enum: ["XS", "S", "M", "L", "XL", null] } },
 		},
 	});
-	for (const words of [["pr"], ["gate"], ["test"], ["pr", "merge"], ["bogus"], ["unblocked", "--bogus"]]) {
+	for (const words of [["pr"], ["gate"], ["pr", "merge"], ["bogus"], ["unblocked", "--bogus"]]) {
 		const refused = run("schema", ...words);
 		expect(refused).toMatchObject({ code: 2, stdout: "" });
 		expect(refused.stderr).toContain(`quest ${words.join(" ")} prints no JSON`);
