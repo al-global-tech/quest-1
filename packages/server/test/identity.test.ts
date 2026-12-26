@@ -8,6 +8,7 @@ import { INGEST } from "@kixel-ai/quest-protocol/ingest";
 import { parameters, queries } from "../dashboards/queries";
 import { ingestTokens } from "../src/auth";
 import { override } from "../src/breakage-override";
+import { type Breakages, breakageSync } from "../src/breakages";
 import { lookups } from "../src/culprits";
 import { routes } from "../src/main";
 import { refEvents } from "../src/refs";
@@ -47,6 +48,7 @@ const resolve = async (name: string, installation: number) => {
 const culpritReads: string[] = [];
 let culprits: ReturnType<typeof lookups>;
 let repositories: ReturnType<typeof tracker>;
+let breakages: Breakages;
 
 beforeAll(async () => {
 	({ db, reader } = await sharedClickHouse());
@@ -61,6 +63,7 @@ beforeAll(async () => {
 		() => clock,
 		async () => {},
 	);
+	breakages = breakageSync(db, () => void culprits.schedule());
 	api = Bun.serve({
 		port: 0,
 		hostname: "127.0.0.1",
@@ -84,6 +87,7 @@ beforeAll(async () => {
 				},
 				onRef: async () => {},
 				culprits: () => void culprits.schedule(),
+				breakages: () => void breakages.schedule(),
 			},
 		}),
 	});
@@ -105,6 +109,7 @@ async function deliver(event: string, payload: object, id = `d${++deliveries}`, 
 		},
 	});
 	expect(response.status).toBe(status);
+	await breakages.schedule();
 }
 
 /** Repository IDs, one per repository whatever its name. */

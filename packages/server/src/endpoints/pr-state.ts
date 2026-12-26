@@ -366,6 +366,7 @@ function attempt(
 		seats,
 		// A redesign can hold the run even after every finding was dismissed.
 		handBack: handBack || (held && !seats.some((seat) => seat.open)),
+		ordered: run.review_order !== null,
 	};
 }
 

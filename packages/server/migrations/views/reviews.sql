@@ -142,10 +142,11 @@ COMMENT 'Each landed PR once per landing with the head its passing or accepted r
 
 -- Each reviewer seat's returns on each PR it reviewed, under the model and effort that ran it and the PR's quest size
 -- (else the level its session was routed at): its rounds and their cost, as the reviewing session's split over its
--- rounds plus the shares of its sub-agents at any depth; its findings net of superseded copies carried into later rounds, by outcome as
--- v_finding_outcomes settles them, superseded and unobserved (open) ones apart, each credited to the round that raised
--- it, whichever round kept it open; whether another seat reviewed one of
--- its heads (`shared`); whether it scored a round 0 to 3, the wrong approach; its fixed findings no other seat
+-- rounds plus the shares of its sub-agents at any depth; its findings net of only the superseded copies a later round
+-- carried, so one superseded with nothing carrying it still counts, by outcome as v_finding_outcomes settles them,
+-- superseded and unobserved (open) ones apart, each credited to the round that raised it, whichever round kept it open;
+-- whether another seat reviewed one of its heads (`shared`); whether it scored a round 0 to 3, the wrong approach; its
+-- fixed findings no other seat
 -- raised on the same head within 3 lines (`unique_fixed`), counted only on heads another seat reviewed; and the escaped
 -- bugs later found naming the PR, which it missed. `sub_cost` prices each model it and its sub-agents ran on a $200
 -- subscription; `sub_cost_complete` is false where any of that spend has no multiplier.
@@ -170,7 +171,7 @@ rounds AS (
 findings AS (
 	SELECT f.id AS id, f.unresolved AS unresolved, f.number AS number, r.harness AS harness, r.session AS session,
 		r.round AS round, tupleElement(f.credited, 3) AS path, tupleElement(f.credited, 4) AS line, f.outcome AS outcome,
-		r.head AS head, r.seat AS seat
+		f.carried_round IS NOT NULL AS carried, r.head AS head, r.seat AS seat
 	FROM (
 		-- Each copy follows the links back to its original, whose head its line must be compared on.
 		SELECT *, concat(harness, ':', session, ':', toString(round)) AS turn, concat(turn, ':', toString(finding)) AS own,
@@ -200,6 +201,7 @@ by_round AS (
 	SELECT f.id AS id, f.unresolved AS unresolved, f.number AS number, f.harness AS harness, f.session AS session,
 		f.round AS round, count() AS raised, countIf(f.outcome = 'fixed') AS fixed, countIf(f.outcome = 'refuted') AS refuted,
 		countIf(f.outcome = 'deferred') AS deferred, countIf(f.outcome = 'superseded') AS superseded,
+		countIf(f.outcome = 'superseded' AND f.carried) AS carried,
 		countIf(f.outcome = '') AS open,
 		countIf(f.outcome = 'fixed' AND h.seats > 1 AND NOT arrayExists(x -> (tupleElement(x, 1), tupleElement(x, 2)) != (f.harness, f.seat)
 			AND tupleElement(x, 3) = f.path
@@ -262,10 +264,13 @@ SELECT multiIf(r.id = 0, r.unresolved, mapContains(names, r.id), names[r.id],
 	any(if(l.landed_at = toDateTime64(0, 3, 'UTC'), NULL, l.landed_at)) AS landed_at, coalesce(p.size, s.size) AS size,
 	r.harness AS harness, r.model AS model, r.effort AS effort, r.seat AS seat,
 	concat('reviewer:', ifNull(size, '-'), ':', harness, ':', model, ':', effort, ':', seat) AS cell,
-	-- Merge each cell's earliest draws across the seat, even when a restart changed model or effort.
-	mapApply((k, v) -> (k, v.3), minMap(minMap(mapApply((k, v) -> (k, (s.start, s.session, v)), s.experiments)))
-		OVER (PARTITION BY r.id, r.unresolved, r.number, r.harness, r.seat)) AS experiments,
-	count() AS rounds, toInt64(sum(o.raised)) - toInt64(sum(o.superseded)) AS findings, sum(o.fixed) AS fixed, sum(o.refuted) AS refuted,
+	minOrNullIf(s.start, s.session != '') AS started_at,
+	-- Merge each cell's earliest draws across the seat, even when a restart changed model or effort. Each keeps its
+	-- session's start, so a reader merging a PR's seats takes the earliest too.
+	minMap(minMap(mapApply((k, v) -> (k, (s.start, s.session, v)), s.experiments)))
+		OVER (PARTITION BY r.id, r.unresolved, r.number, r.harness, r.seat) AS draws,
+	mapApply((k, v) -> (k, v.3), draws) AS experiments,
+	count() AS rounds, toInt64(sum(o.raised)) - toInt64(sum(o.carried)) AS findings, sum(o.fixed) AS fixed, sum(o.refuted) AS refuted,
 	sum(o.deferred) AS deferred, sum(o.superseded) AS superseded, sum(o.open) AS open, sum(o.unique_fixed) AS unique_fixed,
 	(max(h.seats) > 1)::Bool AS shared,
 	(countIf(r.score <= 3) > 0)::Bool AS wrong_approach, any(ifNull(b.bugs, 0)) AS missed_bugs,
@@ -297,7 +302,7 @@ WITH landed AS (
 	FROM v_landed WHERE repository_id != 0 GROUP BY id, number
 ), mature AS (
 	SELECT l.id AS id, l.number AS number,
-		countIf(b.culprit != 0 AND b.at BETWEEN l.landed_at AND l.landed_at + INTERVAL 7 DAY) > 0 AS escaped
+		countIf(b.culprit != 0 AND b.at <= l.landed_at + INTERVAL 7 DAY AND l.landed_at <= b.escapes_until) > 0 AS escaped
 	FROM landed AS l LEFT JOIN v_breakage_links AS b ON b.repository_id = l.id AND b.culprit = l.number
 	WHERE l.landed_at <= now64(3) - INTERVAL 7 DAY
 	GROUP BY l.id, l.number
