@@ -45,7 +45,7 @@ export async function moveQuests(root: string, args: readonly string[], deps: Cl
 	);
 	if (held.length > 0) {
 		const list = held.map((claim) => (claim.url ? `${claim.branch} (${claim.url})` : claim.branch)).join(", ");
-		throw new Error(
+		throw new Refusal(
 			`refusing to move claimed quests: ${list}; their branches would no longer name them, so move them once the work merges or the claim is released`,
 		);
 	}
@@ -126,7 +126,7 @@ function plan(root: string, args: readonly string[], docs: readonly Source[]): M
 		for (const b of moves.slice(i + 1)) {
 			if (nested(a.from, b.from)) throw new InputError(`${a.fromArg} and ${b.fromArg} overlap; move each path once`);
 			if (nested(a.to, b.to))
-				throw new Error(
+				throw new InputError(
 					`${a.fromArg} and ${b.fromArg} would both move to ${a.to === b.to ? a.toArg : `overlapping paths ${a.toArg} and ${b.toArg}`}`,
 				);
 		}
@@ -186,7 +186,7 @@ export async function removeQuest(
 	const milestone = isMilestone(readme) && (exists(root, readme) || tracked.has(readme)) ? posix.dirname(readme) : null;
 	const others = [...holding].filter((path) => path !== readme).length;
 	if (milestone !== null && others > 0)
-		throw new Error(
+		throw new Refusal(
 			`${arg} is a milestone holding ${others} other quest documents; move or remove them before removing it`,
 		);
 	const whole = epic !== null && (directory || holding.size > 1);
@@ -195,7 +195,7 @@ export async function removeQuest(
 	if (doomed.length === 0 && removed.length === 0) throw new InputError(`${arg} holds no quest documents`);
 	const drafts = doomed.filter((doc) => !tracked.has(doc.path));
 	if (removed.length === 0) {
-		throw new Error(
+		throw new InputError(
 			whole
 				? `${arg} holds only untracked drafts; delete them by hand if they should go`
 				: `${arg} is an untracked draft; delete it by hand if it should go`,
@@ -323,7 +323,7 @@ function workTree(root: string, why = "quest mv and rm stage their change with g
 	try {
 		git(root, ["rev-parse", "--is-inside-work-tree"]);
 	} catch {
-		throw new Error(`${root} is not in a git work tree; ${why}`);
+		throw new InputError(`${root} is not in a git work tree; ${why}`);
 	}
 }
 
