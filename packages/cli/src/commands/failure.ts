@@ -3,6 +3,7 @@
 
 import { InputError, Refusal } from "@kixel-ai/quest-core/forge";
 import {
+	ChangedWhileReading,
 	type CredentialSource,
 	GitHubGraphQLError,
 	GitHubHttpError,
@@ -14,7 +15,7 @@ import { CommanderError } from "commander";
 import { CredentialError } from "../pr/github";
 import { WaitTimeout } from "../pr/wait";
 import { ReviewerUnavailableError, ReviewInputError, ReviewOutageError } from "../review/errors";
-import { GitError } from "../sys/git";
+import { GitError, unreachable } from "../sys/git";
 
 /** A failure the user caused rather than the command, reported as a usage error. */
 export class UsageError extends Error {}
@@ -67,12 +68,21 @@ function upstreamFailure(error: unknown): Omit<Failure, "message"> | null {
 		};
 	if (error instanceof GitHubOutage || (error instanceof GitHubGraphQLError && error.outage))
 		return { code: "github_unavailable", category: "outage", retryable: true, recovery: "Run the command again." };
+	if (error instanceof ChangedWhileReading)
+		return {
+			code: "changed_while_reading",
+			category: "failure",
+			retryable: true,
+			recovery: "Run the command again.",
+		};
 	if (error instanceof GitHubHttpError) return refused(error.status, error.source);
 	if (error instanceof GitHubGraphQLError) {
 		if (error.types.some((type) => type === "FORBIDDEN" || type === "INSUFFICIENT_SCOPES"))
 			return refused(403, error.source);
 		return refused(error.types.includes("NOT_FOUND") ? 404 : 400, error.source);
 	}
+	if (error instanceof GitError && unreachable(error))
+		return { code: "git_unreachable", category: "outage", retryable: true, recovery: "Run the command again." };
 	if (error instanceof GitError) return { ...REPORTED, code: "git_failed", category: "failure" };
 	return null;
 }
