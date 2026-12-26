@@ -134,7 +134,7 @@ export function probeFleet(
 	);
 }
 
-/** What `quest gate admit --rank` reads: probes the caller took, and one dispatch as `quest next --json` prints it. */
+/** What `quest admit --rank` reads: probes the caller took, and one dispatch as `quest next --json` prints it. */
 const rankInput = s.object({
 	hosts: s.array(
 		s.object({ host: s.string(), probe: s.nullable(s.unknown), error: s.optional(s.nullable(s.string())) }),

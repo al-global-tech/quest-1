@@ -17,7 +17,7 @@ export const SNAPSHOT_TTL_MS = 30 * 60_000;
 /** One model's or provider's remaining quota reading. */
 const quotaReading = { remainingPercent: s.number({ min: 0, max: 100 }), resetsAt: s.optional(s.instant) };
 
-/** One provider's combined quota reading exposed by `quest gate admit --probe`. */
+/** One provider's combined quota reading exposed by `quest admit --probe`. */
 const providerQuota = s.object({
 	...quotaReading,
 	models: s.optional(s.record(s.string(), s.object(quotaReading))),

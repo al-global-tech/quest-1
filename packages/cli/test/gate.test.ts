@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFile
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { parseHostLogEntry } from "@kixel-ai/quest-core/host-metrics";
+import { GATE_OPTIONS } from "@kixel-ai/quest-core/wrappers";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { repeated, worktree } from "../src/ci/failures";
 import { gate, Line } from "../src/ci/gate";

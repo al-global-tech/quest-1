@@ -115,8 +115,14 @@ function nixCommand(args: string[], legacy: boolean): number {
 	return -1;
 }
 
-/** The options of `quest gate` (and the global `--root`) that take a value. */
-const GATE_VALUES = ["--root", "--timeout", "--tail"];
+/** Every option of `quest gate`, by name. The CLI registers these, and `gateBoundary` reads past them. */
+export const GATE_OPTIONS = {
+	timeout: {
+		value: "duration",
+		description: "Time from admission, such as 90m, 2h, or 250ms (default: 55m; none for a nested gate)",
+	},
+	tail: { value: "lines", description: "Print only the last lines of the command's output, once it ends" },
+} as const satisfies Record<string, { value: string; description: string }>;
 
 /** The options before a gated executable, each of which takes a value: `quest gate`'s and the global `--root`. */
 const GATE_VALUES = ["root", ...Object.keys(GATE_OPTIONS)].map((name) => `--${name}`);

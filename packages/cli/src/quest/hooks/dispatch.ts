@@ -226,8 +226,8 @@ function stopped(value: Partial<HookInput>, harness: string, deps: HookDependenc
 	return notices.length ? JSON.stringify({ systemMessage: notices.join("\n") }) : "";
 }
 
-/** A `quest wait --decisions`, which only marks that the user is awaited. */
-const AWAITS_USER = /\bquest\b.*\bwait\b.*--decisions\b/;
+/** A `quest wait decisions`, which only marks that the user is awaited. */
+const AWAITS_USER = /\bquest\b.*\bwait\b.*\bdecisions\b/;
 
 /**
  * The resume command for the user attending a coordinator that compacted or ran past its loop budget and stopped with nothing in flight, which only

@@ -79,7 +79,7 @@ worktree delegation (`delegate_task` with `isolation: "worktree"`, or
 `environmentId` for a remote host).
 
 Open each delegated start or iterate brief with the `routeCommand` emitted by
-`quest next --json` or `quest gate admit --rank`, and a review brief with a line
+`quest next --json` or `quest admit --rank`, and a review brief with a line
 `quest models <size> --route` prints plus `--role reviewing`:
 
 ```sh

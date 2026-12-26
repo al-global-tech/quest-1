@@ -104,11 +104,16 @@ export function registerHook(cli: Cli): void {
 				"Exits 1 on malformed input or an event it does not handle, where --harness agy denies the call instead.\n\n" +
 				`${DOCS}/agents.md#configure-your-agent`,
 		)
-		.option("--codex", "The event is Codex's")
-		.option("--agy", "The event is Antigravity's")
-		.action((options: { codex?: boolean; agy?: boolean }) => {
-			if (options.codex && options.agy) throw new UsageError("--codex and --agy name different hooks");
-			if (options.agy) {
+		.addOption(
+			new Option("--harness <harness>", "The agent whose event it is")
+				.choices(["claude", "codex", "agy"])
+				.default("claude"),
+		)
+		.addOption(new Option("--codex").hideHelp().conflicts(["harness", "agy"]))
+		.addOption(new Option("--agy").hideHelp().conflicts("harness"))
+		.action((options: { harness: "claude" | "codex" | "agy"; codex?: boolean; agy?: boolean }) => {
+			const harness = options.codex ? "codex" : options.agy ? "agy" : options.harness;
+			if (harness === "agy") {
 				out.stdout(agyHook(readFileSync(0, "utf8"), process.env, flushRecords));
 				return;
 			}
@@ -116,12 +121,12 @@ export function registerHook(cli: Cli): void {
 			out.stdout(
 				handleHook(input, {
 					env: process.env,
-					codex: options.codex === true,
+					codex: harness === "codex",
 					flush: flushRecords,
 				}),
 			);
 			if (input.hook_event_name !== "SessionStart" || typeof input.session_id !== "string") return;
-			const variable = options.codex ? "CODEX_THREAD_ID" : "CLAUDE_CODE_SESSION_ID";
+			const variable = harness === "codex" ? "CODEX_THREAD_ID" : "CLAUDE_CODE_SESSION_ID";
 			const { pid } = callingSession({ CLAUDE_PID: process.env.CLAUDE_PID, [variable]: input.session_id });
 			const resumed = { harness, session: input.session_id, pid };
 			settle(
