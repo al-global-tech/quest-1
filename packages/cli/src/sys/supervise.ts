@@ -1,9 +1,10 @@
 // Owning a command's descendants: a gated command runs as the leader of its own session, in a systemd user scope where
 // one is available, and everything it started is stopped once it ends.
-import { type ExecFileSyncOptionsWithStringEncoding, execFileSync, spawn, spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { type ExecFileSyncOptionsWithStringEncoding, execFileSync, spawn } from "node:child_process";
+import { randomBytes, randomUUID } from "node:crypto";
+import { accessSync, closeSync, constants as modes, openSync, readdirSync, readFileSync, writeSync } from "node:fs";
 import { constants, hostname } from "node:os";
+import { basename, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { stubbed } from "../ci/job";
 import { type Cancellation, follow, processes, requested, signalGroup } from "./interrupt";
@@ -99,49 +100,118 @@ const SYSTEMD: ExecFileSyncOptionsWithStringEncoding = {
 	timeout: 10_000,
 };
 
-/** Whether a systemd user manager can hold a command in a scope; `--expand-environment` needs systemd 254. */
-function userManager(): boolean {
-	if (process.platform !== "linux") return false;
+/**
+ * The cgroup directory of the systemd user manager's `background.slice`, or undefined where no manager can hold a command
+ * in a scope there that this process can kill. `--expand-environment` needs systemd 254, and `cgroup.kill` Linux 5.14.
+ */
+function backgroundSlice(): string | undefined {
+	if (process.platform !== "linux") return undefined;
 	try {
-		execFileSync("systemctl", ["--user", "show", "--property=Version"], SYSTEMD);
-		return Number(/^systemd (\d+)/.exec(execFileSync("systemd-run", ["--version"], SYSTEMD))?.[1]) >= 254;
+		const group = execFileSync("systemctl", ["--user", "show", "--property=ControlGroup", "--value"], SYSTEMD).trim();
+		if (!(Number(/^systemd (\d+)/.exec(execFileSync("systemd-run", ["--version"], SYSTEMD))?.[1]) >= 254))
+			return undefined;
+		if (!group.startsWith("/")) return undefined;
+		const root = join("/sys/fs/cgroup", group);
+		accessSync(join(root, "cgroup.kill"));
+		// A sandbox may mount it read-only.
+		accessSync(root, modes.W_OK);
+		return join(root, "background.slice");
 	} catch {
-		return false;
+		return undefined;
 	}
 }
 
-/** Names the scope that holds a command to the gates it runs. */
-const UNIT = "QUEST_GATE_UNIT";
+/** Gives the gates a command runs the cgroup directory of the scope that holds it. */
+const SCOPE = "QUEST_GATE_SCOPE";
 
-/** A name for a systemd scope to hold one command, or undefined without a user manager. */
-export const scopeUnit = (env: NodeJS.ProcessEnv = process.env) =>
-	env[UNIT] || userManager() ? `quest-gate-${randomUUID()}.scope` : undefined;
+/**
+ * The cgroup directory of a new systemd scope to hold one command, or undefined without a user manager. A scope
+ * inside another is a sibling cgroup, named after the enclosing one so that `stopScope` finds it.
+ */
+export function scopeUnit(env: NodeJS.ProcessEnv = process.env): string | undefined {
+	const enclosing = env[SCOPE];
+	if (enclosing) return `${enclosing.slice(0, -".scope".length)}-${randomBytes(4).toString("hex")}.scope`;
+	const slice = backgroundSlice();
+	return slice && join(slice, `quest-gate-${randomUUID()}.scope`);
+}
 
-/** SIGKILL whatever scope `unit` still holds (see its `KillSignal`), returning once it is empty, or throwing when a broken user bus never answers. */
-export function stopScope(unit: string, timeout = SYSTEMD.timeout): void {
-	const { error, status, stderr } = spawnSync("systemctl", ["--user", "stop", unit], { encoding: "utf8", timeout });
-	// 5: systemd already collected the scope, whose last process exited.
-	if (status !== 0 && status !== 5)
-		throw new Error(`cannot confirm that ${unit} stopped: ${error?.message ?? stderr.trim()}`);
+/** Run `action` on a cgroup, or return undefined once systemd removed it, as it does when the last process exits. */
+function unlessRemoved<T>(action: () => T): T | undefined {
+	try {
+		return action();
+	} catch (error) {
+		if (["ENOENT", "ENODEV"].includes((error as NodeJS.ErrnoException).code ?? "")) return undefined;
+		throw error;
+	}
+}
+
+/** SIGKILL every process in cgroup `group`. */
+function kill(group: string): void {
+	// Not created when missing: systemd removes a cgroup's files before its directory, where creating one fails with EACCES.
+	const file = openSync(join(group, "cgroup.kill"), modes.O_WRONLY);
+	try {
+		writeSync(file, "1");
+	} finally {
+		closeSync(file);
+	}
+}
+
+/**
+ * SIGKILL whatever the scope with cgroup directory `unit` and those nested in it still hold, returning once all are
+ * empty. It asks the kernel, not the user bus, which may be too busy to answer. Throws when it cannot confirm that.
+ */
+export function stopScope(unit: string, timeout = 10_000): void {
+	const deadline = performance.now() + timeout;
+	const slice = dirname(unit);
+	const nested = `${basename(unit, ".scope")}-`;
+	const empty = new Set<string>();
+	const stop = (name: string) => {
+		const group = join(slice, name);
+		for (;;) {
+			unlessRemoved(() => kill(group));
+			const events = unlessRemoved(() => readFileSync(join(group, "cgroup.events"), "utf8"));
+			if (events === undefined || /^populated 0$/m.test(events)) break;
+			if (performance.now() >= deadline) throw new Error(`${name} still holds processes`);
+			Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+		}
+		empty.add(name);
+	};
+	try {
+		stop(basename(unit));
+		for (;;) {
+			// Read even when the scope is gone: a slice that is missing too means a wrong path, not a stopped scope.
+			const found = readdirSync(slice).filter((name) => name.startsWith(nested) && !empty.has(name));
+			if (found.length === 0) return;
+			// Enclosing scopes, whose names are shorter, come first: once empty, one can start no other, so any it
+			// started is in this listing or the next.
+			for (const name of found.sort((a, b) => a.length - b.length)) stop(name);
+		}
+	} catch (error) {
+		throw new Error(`cannot confirm that ${unit} stopped: ${(error as Error).message}`);
+	}
 }
 
 /** How `supervise` runs a command. */
 export interface SuperviseOptions {
 	/** Whether an enclosing gate already runs the command at its priority. */
 	nested?: boolean;
-	/** The systemd scope to hold the command in, from `scopeUnit`. */
+	/** The cgroup directory of the systemd scope to hold the command in, from `scopeUnit`. */
 	unit?: string;
 	/** The caller's deadline in milliseconds, past which systemd ends the scope even if this process was killed. */
 	timeout?: number;
+	/** An open file that takes the command's stdout and stderr instead of the caller's. */
+	output?: number;
+	/** How many milliseconds what outlives a Ctrl-C has to finish. */
+	grace?: number;
 }
 
 /**
- * Run a command with inherited streams and resolve with its exit status once everything it started has stopped.
+ * Run a command with inherited streams, unless `output` takes them, and resolve with its exit status once everything it started has stopped.
  *
  * On POSIX the command leads a session of its own, so a terminal's signals reach only Quest, which delivers each
  * exactly once, to every group of that session: a nested gate in it passes the signal on to its own. After a signal,
  * processes that outlive the command get to finish their cleanup, until a second signal kills them; a Ctrl-C
- * bounds that by `CANCEL_GRACE`, since a shell's `&` jobs ignore it.
+ * bounds that by `grace`, since a shell's `&` jobs ignore it.
  *
  * With a `unit`, the command runs in a systemd user scope, which holds even descendants that left its session, in
  * `background.slice`, whose low CPU weight keeps the desktop session ahead of gated work. The scope's own `CPUWeight`
@@ -152,12 +222,13 @@ export async function supervise(
 	command: string[],
 	env: NodeJS.ProcessEnv,
 	cancel: Cancellation,
-	{ nested = false, unit, timeout }: SuperviseOptions = {},
+	{ nested = false, unit, timeout, output, grace = CANCEL_GRACE }: SuperviseOptions = {},
 ): Promise<number> {
-	if (process.platform === "win32") return job(command, env, cancel);
-	const scope = ["systemd-run", "--user", "--scope", "--quiet", "--collect", `--unit=${unit}`].concat(
+	if (process.platform === "win32") return job(command, env, cancel, output);
+	const enclosing = env[SCOPE] && basename(env[SCOPE]);
+	const scope = ["systemd-run", "--user", "--scope", "--quiet", "--collect", `--unit=${basename(unit ?? "")}`].concat(
 		["--slice=background.slice", "--property=CPUWeight=100", "--property=KillSignal=SIGKILL"],
-		env[UNIT] ? [`--property=BindsTo=${env[UNIT]}`, `--property=After=${env[UNIT]}`] : [],
+		enclosing ? [`--property=BindsTo=${enclosing}`, `--property=After=${enclosing}`] : [],
 		timeout === undefined ? [] : [`--property=RuntimeMaxSec=${timeout + ORPHAN_GRACE}ms`],
 		["--expand-environment=no", "--"],
 	);
@@ -165,13 +236,17 @@ export async function supervise(
 	const niceness = unit || nested ? "0" : "10";
 	const [file, ...args] = [...(unit ? scope : []), "nice", "-n", niceness, "--", ...command];
 	const child = spawn(file!, args, {
-		env: unit ? { ...env, [UNIT]: unit } : env,
-		stdio: "inherit",
+		env: unit ? { ...env, [SCOPE]: unit } : env,
+		stdio: ["inherit", output ?? "inherit", output ?? "inherit"],
 		detached: true,
 	});
+	let ended = "never reported a status";
 	const exit = new Promise<number>((resolve, reject) => {
 		child.once("error", reject);
-		child.once("exit", (code, signal) => resolve(code ?? 128 + constants.signals[signal!]));
+		child.once("exit", (code, signal) => {
+			ended = signal ? `was killed by ${signal}` : `exited with status ${code}`;
+			resolve(code ?? 128 + constants.signals[signal!]);
+		});
 	});
 	const { pid } = child;
 	if (pid === undefined) return exit; // It never started.
@@ -185,7 +260,7 @@ export async function supervise(
 	);
 	try {
 		const status = await exit;
-		const drained = cancel.signal.reason === "SIGINT" ? performance.now() + CANCEL_GRACE : Infinity;
+		const drained = cancel.signal.reason === "SIGINT" ? performance.now() + grace : Infinity;
 		while (cancel.signal.aborted && !cancel.kill.aborted && performance.now() < drained) {
 			if (session(pid).length === 0) break;
 			await sleep(DRAIN_MS, undefined, { signal: cancel.kill }).catch(() => {});
@@ -193,7 +268,13 @@ export async function supervise(
 		return status;
 	} finally {
 		unfollow();
-		if (unit) stopScope(unit);
+		if (unit)
+			try {
+				stopScope(unit);
+			} catch (error) {
+				// biome-ignore lint/correctness/noUnsafeFinally: a command whose descendants may still run did not finish.
+				throw new Error(`${(error as Error).message}; the command itself ${ended}`);
+			}
 		else reap(pid);
 	}
 }
@@ -202,9 +283,14 @@ export async function supervise(
  * Run the command under a stub in a Windows Job Object, which stops every descendant once the stub exits (see job.ts).
  * A console's Ctrl-C reaches every process on it, so only Quest's own cancellation, such as a deadline, ends the stub.
  */
-export async function job(command: string[], env: NodeJS.ProcessEnv, cancel: Cancellation): Promise<number> {
+export async function job(
+	command: string[],
+	env: NodeJS.ProcessEnv,
+	cancel: Cancellation,
+	output?: number,
+): Promise<number> {
 	const [[file, ...args], stub] = stubbed(command, env);
-	const child = spawn(file!, args, { env: stub, stdio: "inherit" });
+	const child = spawn(file!, args, { env: stub, stdio: ["inherit", output ?? "inherit", output ?? "inherit"] });
 	const unfollow = follow(
 		cancel,
 		() => void (typeof cancel.signal.reason === "string" || child.kill()),

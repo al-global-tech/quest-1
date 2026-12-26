@@ -4,7 +4,8 @@ import { readFileSync } from "node:fs";
 import { Option } from "commander";
 import { resumeHolds } from "../pr/hold-owners";
 import { CONTEXT_PACKS, contextPacks } from "../quest/context";
-import { agyHook, hook as handleHook, type Target } from "../quest/hooks";
+import { agyHook } from "../quest/hooks/agy";
+import { hook as handleHook } from "../quest/hooks/dispatch";
 import { CHECKED_CONTEXT, USER_ASKED } from "../quest/rules";
 import { CONTEXT, GUIDE, GUIDE_SECTIONS, guideSections, SKILLS, sectionHeading, skill } from "../quest/skills";
 import { callingSession } from "../sys/session";
@@ -103,20 +104,11 @@ export function registerHook(cli: Cli): void {
 				"Exits 1 on malformed input or an event it does not handle, where --harness agy denies the call instead.\n\n" +
 				`${DOCS}/agents.md#configure-your-agent`,
 		)
-		.addOption(
-			new Option("--harness <harness>", "The agent whose event it is")
-				.choices(["claude", "codex", "agy"])
-				.default("claude"),
-		)
-		// Hooks installed before --harness still run these, until `quest setup` runs again.
-		.addOption(new Option("--codex").hideHelp().conflicts(["harness", "agy"]))
-		.addOption(new Option("--agy").hideHelp().conflicts("harness"))
-		.option("--packs", "Print only the primary language packs for Claude Code's start event")
-		.action((options: { harness: Target["kind"]; codex?: boolean; agy?: boolean; packs?: boolean }) => {
-			const { packs = false } = options;
-			const harness = options.codex ? "codex" : options.agy ? "agy" : options.harness;
-			if (packs && harness !== "claude") throw new UsageError("--packs is only for Claude Code's hooks");
-			if (harness === "agy") {
+		.option("--codex", "The event is Codex's")
+		.option("--agy", "The event is Antigravity's")
+		.action((options: { codex?: boolean; agy?: boolean }) => {
+			if (options.codex && options.agy) throw new UsageError("--codex and --agy name different hooks");
+			if (options.agy) {
 				out.stdout(agyHook(readFileSync(0, "utf8"), process.env, flushRecords));
 				return;
 			}
@@ -124,13 +116,12 @@ export function registerHook(cli: Cli): void {
 			out.stdout(
 				handleHook(input, {
 					env: process.env,
-					codex: harness === "codex",
-					packs,
+					codex: options.codex === true,
 					flush: flushRecords,
 				}),
 			);
-			if (input.hook_event_name !== "SessionStart" || packs || typeof input.session_id !== "string") return;
-			const variable = harness === "codex" ? "CODEX_THREAD_ID" : "CLAUDE_CODE_SESSION_ID";
+			if (input.hook_event_name !== "SessionStart" || typeof input.session_id !== "string") return;
+			const variable = options.codex ? "CODEX_THREAD_ID" : "CLAUDE_CODE_SESSION_ID";
 			const { pid } = callingSession({ CLAUDE_PID: process.env.CLAUDE_PID, [variable]: input.session_id });
 			const resumed = { harness, session: input.session_id, pid };
 			settle(

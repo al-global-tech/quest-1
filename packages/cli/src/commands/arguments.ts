@@ -2,8 +2,9 @@
 
 import { realpathSync } from "node:fs";
 import { relative, resolve, sep } from "node:path";
-import { gateBoundary } from "@kixel-ai/quest-core";
+import { gateBoundary } from "@kixel-ai/quest-core/wrappers";
 import { InvalidArgumentError } from "commander";
+import { parseInstant } from "../telemetry/send";
 
 /**
  * An agent's effort: any level but `max`, which costs as much as a stronger
@@ -65,7 +66,14 @@ export function argumentBoundary(argv: string[]): string[] {
 	return [...argv.slice(0, command), "--", ...argv.slice(command)];
 }
 
-/** A `--timeout` duration in milliseconds, a bare number counting seconds. */
+/** An ISO 8601 instant with its time zone, as epoch milliseconds. */
+export function instant(value: string): number {
+	const at = parseInstant(value);
+	if (at === null) throw new InvalidArgumentError("give a time and zone, such as 2026-12-24T09:00:00Z");
+	return at;
+}
+
+/** A `--timeout` duration in milliseconds. */
 export function gateTimeout(value: string): number {
 	const match = /^(\d+(?:\.\d+)?)(ms|s|m|h|d)?$/.exec(value);
 	const factors = { ms: 1, s: 1_000, m: 60_000, h: 3_600_000, d: 86_400_000 };

@@ -1,5 +1,5 @@
-// `quest wait`: poll pull requests on GitHub until something happens or the timeout, or hold open for decisions.
-import type { PullRequest, Watch } from "@kixel-ai/quest-core";
+// `quest wait`: poll a pull request's activity on GitHub until something happens or the timeout.
+import type { PullRequest, Watch } from "@kixel-ai/quest-core/forge";
 import { type GitHubReadDependencies, GitHubReader } from "@kixel-ai/quest-github/client";
 import { watchLanding, watchPull } from "@kixel-ai/quest-github/wait";
 

@@ -1,60 +1,56 @@
 // The commands that read, claim, and edit the quest tree.
 
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import {
-	ARMS,
 	ancestors,
-	type Blocker,
-	blockers,
-	check,
 	type Doc,
-	formatFinding,
-	gating,
 	hostMismatch,
 	hosts,
 	hostsNamed,
-	InputError,
-	label,
-	lookup,
-	onMaintainer,
 	QUEST_ROLES,
 	questBranch,
-	type RankedQuest,
-	Refusal,
-	rankedQuest,
-	ready,
-	renderBlocker,
 	SIZES,
 	size,
-	standingWaits,
+} from "@kixel-ai/quest-core/doc";
+import { InputError, Refusal } from "@kixel-ai/quest-core/forge";
+import { type Blocker, blockers, label, lookup, ready, renderBlocker } from "@kixel-ai/quest-core/ready";
+import { ARMS } from "@kixel-ai/quest-core/record";
+import { check, formatFinding } from "@kixel-ai/quest-core/rules";
+import {
+	gating,
+	type RankedQuest,
+	rankedQuest,
 	unblocked,
 	waiting,
 	waitingQuest,
-	waitLine,
-	waits,
-} from "@kixel-ai/quest-core";
+} from "@kixel-ai/quest-core/unblocked";
+import { onMaintainer, standingWaits, waitLine, waits } from "@kixel-ai/quest-core/waiting";
 import { s } from "@kixel-ai/quest-protocol/schema";
 import { Option } from "commander";
 import { localHost } from "../ci/probe";
-import { manifestProblems, workingTree } from "../ci/test";
+import { manifestProblems } from "../ci/test";
+import { back, backOutput, mergedAfk } from "../pr/back";
 import { held, openDrafts, reach, target, upstreamRefs } from "../pr/claims";
 import { hostList, probeFleet, rankFleet } from "../pr/fleet";
 import { parsePull } from "../pr/github";
-import { landed } from "../pr/landed";
-import { checkedWaiting, evidenceColumn } from "../pr/liveness";
-import { clearLoop, currentSession, parseLoop, readLoop, saveLoop, takeLoop } from "../pr/loop";
-import { gather, nextAction, nextLine, plan, rotation } from "../pr/next";
+import { checkTree, PREEXISTING } from "../pr/landed";
+import { checkedWaiting, evidenceColumn, orphanIssues } from "../pr/liveness";
+import { clearLoop, currentSession, loopOutput, parseLoop, readLoop, saveLoop, takeLoop } from "../pr/loop";
+import { nextAction } from "../pr/next/action";
+import { gather, rotation } from "../pr/next/gather";
+import { plan } from "../pr/next/plan";
+import { nextLine } from "../pr/next/render";
 import { notUpstream, releaseQuest, skipped, startQuest } from "../pr/start";
 import { fixQuests, moveQuests, type Report, removeQuest } from "../quest/move";
-import { BinaryFile, type ResolveOptions, resolveFile } from "../quest/resolve";
-import { checkoutRoot, questRoot } from "../quest/rules";
-import { referenceFindings, stubFindings } from "../quest/setup";
+import { type ResolveOptions, resolveStatus } from "../quest/resolve";
+import { checkoutRoot } from "../quest/rules";
+import { referenced, referenceFindings, stubFindings } from "../quest/setup";
 import { checkout, collect, load, type Snapshot, snapshot, under } from "../quest/tree";
 import { model, questWriters } from "../review/models";
 import { noteBranch } from "../review/routing";
 import { staleRelease } from "../telemetry/release";
-import { positiveInteger, withinRoot } from "./arguments";
+import { instant, positiveInteger, withinRoot } from "./arguments";
 import { type Cli, DOCS, JsonOption, UsageError } from "./cli";
 
 /** The local calendar date as `## Scheduled` writes it, `YYYY-MM-DD`. */
@@ -135,24 +131,39 @@ function treeHelpers(cli: Cli) {
 	return { locate, find, valid, explain };
 }
 
+interface CheckOptions {
+	base?: string;
+	branch?: string;
+	fix?: boolean;
+	issues?: boolean;
+	remote?: string;
+	stubs: boolean;
+}
+
 /** Register `quest check`. */
 export function registerCheck(cli: Cli): void {
-	const { outcome, print, program, root, warn } = cli;
+	const { claimDependencies, outcome, print, program, root, settle, warn } = cli;
 	program
 		.command("check")
 		.summary("Report every structural mistake in the tree; exit non-zero if any")
 		.description(
-			"Report every structural mistake in the tree, the skill stubs, and quest.toml; exit non-zero if " +
-				"any.\n\n" +
-				"--base also checks that a PR from a quest's branch deletes or edits that quest and adds none; fetch " +
-				"<ref> first, since a stale base misjudges both. --fix first drops links to finished quests, as " +
+			"Report every structural mistake in the tree, the skill stubs, and quest.toml.\n\n" +
+				"--base fails only on findings introduced since HEAD's merge base with <ref>, printing older ones as " +
+				"warnings, and also checks that a PR from a quest's branch deletes or edits that quest and adds none; " +
+				"fetch <ref> first, since a stale base misjudges them all. --fix first drops links to finished quests, as " +
 				"after merging the base, and repairs misleveled section headings, printing M for each document it " +
 				"edits and leaving the edits unstaged.\n\n" +
+				"--issues also reads GitHub for open issues labeled quest that no quest here mentions, and prints each one's " +
+				"URL, the PRs it links with their state, and title, tab-separated. It changes nothing, and what it lists fails " +
+				"no check. Fast-forward the checkout first.\n\n" +
+				"Prints the document count when nothing fails, and each finding on stderr. Exits 0 when the tree is " +
+				"sound or --base finds only older mistakes, 1 on any other finding or failure, and 2 for invalid " +
+				"arguments.\n\n" +
 				`${DOCS}/quest-log.md#check-a-quests-pr`,
 		)
 		.option(
 			"--base <ref>",
-			"Also check that the quest branch deletes or edits its quest and adds none, against this ref",
+			"Fail only on findings introduced since this ref, and check that a quest branch deletes or edits its quest and adds none",
 		)
 		.option("--branch <name>", "The PR's head branch, when it differs from the current branch (needs --base)")
 		.option("--no-stubs", "Skip skill stub validation, and skip the quest.toml check")
@@ -160,34 +171,49 @@ export function registerCheck(cli: Cli): void {
 			"--fix",
 			"First drop links to finished quests and repair misleveled section headings, leaving the edits unstaged",
 		)
-		.action((options: { base?: string; branch?: string; fix?: boolean; stubs: boolean }) => {
+		.option("--issues", "Also list the upstream's open issues labeled quest that no quest mentions")
+		.option("--remote <name>", "Remote whose upstream holds the issues (needs --issues)")
+		.action((options: CheckOptions) => {
 			if (options.branch !== undefined && options.base === undefined) {
 				throw new UsageError("--branch requires --base");
 			}
+			if (options.remote !== undefined && !options.issues) throw new UsageError("--remote requires --issues");
 			if (options.fix) {
 				for (const line of fixQuests(root())) print(line);
 			}
-			const tree = checkout(root(), warn);
-			const findings = check(tree.docs, tree.exists);
-			if (options.base !== undefined) findings.push(...landed(root(), options.base, { branch: options.branch }));
 			// A tree nested in another checkout, such as an example, has no stubs or quest.toml of its own.
 			// quest.toml applies at any checkout's root, as quest merge checks it, and outside any checkout, such as a
 			// flake's source in the Nix store.
-			const own = questRoot(resolve(root())) === resolve(root());
+			const own = existsSync(join(resolve(root()), ".git"));
 			const manifest = checkoutRoot(resolve(root())) === resolve(root());
-			const repository = [
-				...(options.stubs && own ? stubFindings(root()) : []),
-				...(options.stubs && manifest ? manifestProblems(workingTree(root())) : []),
-				...(options.stubs && manifest ? referenceFindings(root()) : []),
-			];
-			if (findings.length === 0 && repository.length === 0) {
+			const { introduced, existing } = checkTree(
+				root(),
+				warn,
+				({ checkout, read }) => [
+					// Only a tree that uses Quest has stubs, which the merge base may not yet.
+					...(options.stubs && own && referenced(checkout) ? stubFindings(checkout) : []),
+					...(options.stubs && manifest ? manifestProblems(read) : []),
+					...(options.stubs && manifest ? referenceFindings(checkout) : []),
+				],
+				options,
+			);
+			for (const finding of existing) warn(`${PREEXISTING} ${options.base}: ${finding}`);
+			for (const finding of introduced) warn(finding);
+			if (introduced.length > 0) outcome.code = 1;
+			else {
 				const count = collect(root()).length;
-				print(`quest: ${count} documents ok`);
-				return;
+				print(`quest: ${count} documents ${existing.length > 0 ? `add no findings since ${options.base}` : "ok"}`);
 			}
-			for (const finding of findings) warn(formatFinding(finding));
-			for (const problem of repository) warn(problem);
-			outcome.code = 1;
+			if (!options.issues) return;
+			const { code } = outcome;
+			const quests = collect(root()).map((path) => readFileSync(under(root(), path), "utf8"));
+			settle(orphanIssues(root(), options.remote ?? "origin", quests, claimDependencies()), (orphans) => {
+				for (const { url, links, title } of orphans) {
+					const shown = links.map(({ kind, detail }) => `${kind} ${detail}`).join(", ");
+					print(`${url}\t${shown}\t${title.replace(/\p{Cc}/gu, " ")}`);
+				}
+				return code;
+			});
 		});
 }
 
@@ -207,7 +233,7 @@ const unblockedOutput = s.array(
 /** What `quest waiting --json` prints: each entry, with its `## Hosts` when it is a quest. */
 const waitingOutput = s.array(s.object({ ...waitingQuest.shape, hosts: s.optional(hostsNamed) }));
 
-const nextOutput = s.array(nextAction);
+const nextOutput = s.union(s.array(nextAction), backOutput);
 
 /** Register `quest unblocked`. */
 export function registerUnblocked(cli: Cli): void {
@@ -225,13 +251,17 @@ export function registerUnblocked(cli: Cli): void {
 				"quests.\n\n" +
 				"--unclaimed reads the upstream's default branch instead of the checkout and drops quests with a " +
 				"claim branch or open PR, listing each on stderr with how long ago its PR was active.\n\n" +
-				"Exits 0 whether or not a quest is blocked.\n\n" +
+				"Exits 0 whether or not a quest is blocked, 2 for invalid arguments, such as --json, --limit, or --unclaimed " +
+				"with a path, and 1 for other failures.\n\n" +
 				`${DOCS}/quest-log.md#prioritize-ready-work`,
 		)
 		.argument("[path]", "Quest to explain instead of ranking every ready quest")
-		.addOption(new JsonOption(unblockedOutput, "Print a deterministic JSON array"))
-		.option("--limit <count>", "Maximum number of ready quests to print", positiveInteger("limit"))
-		.option("--unclaimed", "Skip quests with a claim branch or open PR, listing them on stderr")
+		.addOption(new JsonOption(unblockedOutput, "Print the ranking as a deterministic JSON array; not with [path]"))
+		.option("--limit <count>", "Maximum number of ready quests to print; not with [path]", positiveInteger("limit"))
+		.option(
+			"--unclaimed",
+			"Leave quests with a claim branch or open PR out of the ranking, listing them on stderr; not with [path]",
+		)
 		.option("--remote <name>", "Remote whose upstream holds the claims", "origin")
 		.action(
 			(path: string | undefined, options: { json?: boolean; limit?: number; unclaimed?: boolean; remote: string }) => {
@@ -389,64 +419,102 @@ export function registerNext(cli: Cli): void {
 				"action a fleet of {ranked, excluded}: the hosts that can take it, best first, and why each other cannot. It " +
 				"counts each action on its first host before ranking the next. A host whose probe fails ranks last with " +
 				"its error, which stderr also names, and changes no exit code.\n\n" +
+				"--back prints what /quest-back goes over instead: the PRs an AFK (unsure) decision holds, those that wait " +
+				"only for a merge pick, every other question for the user, and the merged PRs that record AFK: " +
+				"decisions, each line led by afk-unsure, held-ready, blocker, or merged-afk.\n\n" +
 				"Stderr also says when this quest is older than the latest release.\n\n" +
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 0 whatever it finds, 2 for invalid arguments, " +
 				"and 1 for other failures. When the default branch's quests are invalid, it reports why on stderr, prints the " +
 				"PRs alone, and exits 1.\n\n" +
 				`${DOCS}/pull-requests.md#plan-the-next-actions`,
 		)
-		.addOption(new JsonOption(nextOutput, "Print a deterministic JSON array"))
+		.addOption(new JsonOption(nextOutput, "Print a deterministic JSON array, or with --back an object"))
 		.option("--afk", "Mark each ask_human as one /quest-afk may decide or must hold for /quest-back")
-		.option("--hosts <host,...>", "Rank these hosts for each dispatch: local, or SSH destinations", hostList)
+		.addOption(
+			new Option("--hosts <host,...>", "Rank these hosts for each dispatch: local, or SSH destinations").argParser(
+				hostList,
+			),
+		)
+		.addOption(new Option("--back", "Print only what /quest-back goes over").conflicts("hosts"))
+		.option(
+			"--since <time>",
+			"With --back, when /quest-afk started, in ISO 8601 (default: the 100 last updated PRs)",
+			instant,
+		)
 		.option("--remote <name>", "Remote whose upstream to read", "origin")
-		.action((options: { json?: boolean; afk?: boolean; hosts?: string[]; remote: string }) => {
-			const deps = claimDependencies();
-			settle(
-				(async () => {
-					const release = staleRelease(process.env, fetch);
-					const probing = options.hosts && probeFleet(options.hosts, process.env);
-					const at = await target(root(), options.remote, deps);
-					// An invalid tree starts nothing, but the PR that repairs it still has to land.
-					const sound = valid(at.tree);
-					const facts = await gather(
-						root(),
-						at.up,
-						{ base: at.base, branches: at.branches, docs: sound ? at.tree.docs : [] },
-						{
-							afk: options.afk ?? false,
-							today: today(),
-							now: Date.now(),
-							rotation: rotation(process.env, root()),
-							host: localHost(process.env),
-						},
-						{ ...deps, env: process.env, fetch },
-					);
-					const actions = plan(facts);
-					const stale = await release;
-					if (stale !== null) warn(stale);
-					if (probing === undefined) return { sound, actions };
-					const probes = await probing;
-					for (const { host, error } of probes) if (error !== null) warn(`${host}: ${error}`);
-					return { sound, actions: rankFleet(actions, probes) };
-				})(),
-				({ sound, actions }) => {
-					if (options.json) printJson(nextOutput, actions);
-					else for (const item of actions) print(nextLine(item));
-					return sound ? 0 : 1;
-				},
-			);
-		});
+		.action(
+			(options: {
+				json?: boolean;
+				afk?: boolean;
+				hosts?: string[];
+				back?: boolean;
+				since?: number;
+				remote: string;
+			}) => {
+				if (options.since !== undefined && !options.back) throw new UsageError("--since needs --back");
+				const deps = claimDependencies();
+				settle(
+					(async () => {
+						const release = staleRelease(process.env, fetch);
+						const probing = options.hosts && probeFleet(options.hosts, process.env);
+						const at = await target(root(), options.remote, deps);
+						// An invalid tree starts nothing, but the PR that repairs it still has to land.
+						const sound = valid(at.tree);
+						const facts = await gather(
+							root(),
+							at.up,
+							{ base: at.base, branches: at.branches, docs: sound ? at.tree.docs : [] },
+							{
+								afk: options.afk ?? false,
+								today: today(),
+								now: Date.now(),
+								rotation: rotation(process.env, root()),
+								host: localHost(process.env),
+							},
+							{ ...deps, env: process.env, fetch },
+						);
+						const actions = plan(facts);
+						const stale = await release;
+						if (stale !== null) warn(stale);
+						if (options.back) {
+							const { repository } = at.up.github!;
+							const merged = await mergedAfk(await deps.reader(repository), repository, options.since ?? null);
+							const undecided = facts.pulls
+								.filter(({ sweep, status }) => (status?.afkUnsure ?? sweep.afkUnsure ?? 0) > 0)
+								.map(({ sweep }) => sweep.url);
+							return { sound, actions: back(actions, new Set(undecided), merged) };
+						}
+						if (probing === undefined) return { sound, actions };
+						const probes = await probing;
+						for (const { host, error } of probes) if (error !== null) warn(`${host}: ${error}`);
+						return { sound, actions: rankFleet(actions, probes) };
+					})(),
+					({ sound, actions }) => {
+						if (options.json) printJson(nextOutput, actions);
+						else if (Array.isArray(actions)) for (const item of actions) print(nextLine(item));
+						else {
+							for (const item of actions.afkUnsure) print(`afk-unsure\t${nextLine(item)}`);
+							for (const item of actions.heldReady) print(`held-ready\t${nextLine(item)}`);
+							for (const item of actions.blockers) print(`blocker\t${nextLine(item)}`);
+							for (const { pr, decisions } of actions.mergedAfk) print(`merged-afk\t${pr}\t${decisions.join(" | ")}`);
+						}
+						return sound ? 0 : 1;
+					},
+				);
+			},
+		);
 }
 
 /** Register `quest loop`. */
 export function registerLoop(cli: Cli): void {
-	const { print, program, root, settle } = cli;
+	const { outputs, print, program, root, settle } = cli;
+	outputs.set("loop", loopOutput);
 	program
 		.command("loop")
 		.summary("Keep a coordinator's state for a compacted or fresh session to continue")
 		.description(
 			"Print the checkpoint of this clone's coordinator loop as JSON, or null without one. It is kept in " +
-				".git/quest/loop.json, which every worktree shares.\n\n" +
+				".git/quest/loop.json, which every worktree shares, and `quest schema loop` prints its fields.\n\n" +
 				"--save replaces it with the object on stdin, which has exactly these fields: command (the loop skill now in effect, " +
 				'such as "/quest-yolo m0" or, once winding down, "/quest-finish", without afk), delegates (running threads, as {thread, environment, target}, environment null when ' +
 				"local), decisions (strings awaiting the user), picks (URLs of PRs whose merge pick stands), afk (when " +
@@ -662,13 +730,6 @@ export function registerResolve(cli: Cli): void {
 		.option("--base-label <label>", "Ancestor conflict label (git's %S; default: base)")
 		.option("--theirs-label <label>", "Their conflict label (git's %Y; default: theirs)")
 		.action((ours: string, base: string, theirs: string, options: ResolveOptions) => {
-			try {
-				if (resolveFile(ours, base, theirs, options) > 0) outcome.code = 1;
-			} catch (error) {
-				warn(error instanceof Error ? error.message : String(error));
-				// Exit 1 means conflicts remain, so git keeps both sides of a binary file; above it sends the
-				// driver to git merge-file.
-				outcome.code = error instanceof BinaryFile ? 1 : 2;
-			}
+			outcome.code = resolveStatus([ours, base, theirs], options, warn);
 		});
 }

@@ -27,6 +27,8 @@ export const bin = fileURLToPath(new URL("../../cli/src/bin.ts", import.meta.url
 
 export const bunfig = fileURLToPath(new URL("../../../bunfig.toml", import.meta.url));
 
+const resolveEntry = fileURLToPath(new URL("../../cli/test/resolve-entry.ts", import.meta.url));
+
 export const REPOSITORY = { owner: "upstream", repo: "project" };
 
 export const SQUASH: Target = { method: "squash" };
@@ -37,11 +39,16 @@ export const MERGE: Target = { method: "merge" };
  * Puts a fake `quest` running this checkout's CLI first on PATH for each test of the calling file, as the merge
  * driver runs `quest resolve` from PATH in CI. Each file calls it: a hook registered when this shared module first
  * loads would bind only to the first file importing it in a shared `bun test` process.
+ *
+ * It answers the merge driver's two commands without loading the whole CLI, which packages/cli/test/resolve.test.ts
+ * runs merges through.
  */
 export function questOnPath(): void {
 	beforeEach(() => {
 		const tools = tempDir();
-		writeFileSync(join(tools, "quest"), `#!/bin/sh\nexec '${process.execPath}' --config='${bunfig}' '${bin}' "$@"\n`);
+		const bun = `exec '${process.execPath}' --config='${bunfig}'`;
+		const driver = `case "$1 $2" in "help resolve") exit 0;; "resolve "*) shift; ${bun} '${resolveEntry}' "$@";; esac\n`;
+		writeFileSync(join(tools, "quest"), `#!/bin/sh\n${driver}${bun} '${bin}' "$@"\n`);
 		chmodSync(join(tools, "quest"), 0o755);
 		stubEnv("PATH", `${tools}${delimiter}${process.env.PATH}`);
 	});
@@ -120,15 +127,17 @@ export class Forge {
 	readonly world: World;
 	private nextPull = 1;
 
-	constructor() {
+	/** With `ordered`, upstream logs each ref update in order, as GitHub processes pushes, for `settle` to replay. */
+	constructor({ ordered = false } = {}) {
 		forge(this.dir);
 		this.configure(this.work);
-		// Each ref update upstream, in order, as GitHub processes pushes.
-		writeFileSync(
-			join(this.origin, "hooks", "reference-transaction"),
-			`#!/bin/sh\n[ "$1" = committed ] || exit 0\ncat >> '${join(this.origin, "ref-log")}'\n`,
-			{ mode: 0o755 },
-		);
+		// Git runs the hook several times for each push, so only the tests that replay its log pay for it.
+		if (ordered)
+			writeFileSync(
+				join(this.origin, "hooks", "reference-transaction"),
+				`#!/bin/sh\n[ "$1" = committed ] || exit 0\nwhile read -r update; do printf '%s\\n' "$update"; done >> '${join(this.origin, "ref-log")}'\n`,
+				{ mode: 0o755 },
+			);
 		this.world = {
 			app: { id: 1, slug: "gate" },
 			installation: 5,
@@ -350,6 +359,7 @@ export class Forge {
 	 * main after main already holds it is never marked merged, as on GitHub.
 	 */
 	settle(): void {
+		if (!existsSync(join(this.origin, "hooks", "reference-transaction"))) throw new Error("this forge logs no refs");
 		const path = join(this.origin, "ref-log");
 		const log = existsSync(path) ? readFileSync(path, "utf8") : "";
 		const updates = log.slice(this.replayed).split("\n").filter(Boolean);
@@ -398,6 +408,26 @@ export class Forge {
 			this.ancestry.set(key, found);
 		}
 		return found;
+	}
+
+	/** GitHub's compare of a base with a head, given the changes the real commits hold, which the fake's world does not. */
+	private async compared(
+		input: Parameters<typeof fetch>[0],
+		init: RequestInit | undefined,
+		response: Response,
+	): Promise<Response> {
+		const [, from, head] = /\/compare\/([^/]+)\.\.\.([0-9a-f]{40})/.exec(String(input)) ?? [];
+		if (!from || !head) return response;
+		const range = `${decodeURIComponent(from)}...${head}`;
+		if (new Headers(init?.headers).get("Accept")?.includes("diff"))
+			return new Response(git(this.origin, "diff", range));
+		// The world lacks a head pushed since its last read, and compares a base named by commit another way.
+		const known = response.ok && !/^[0-9a-f]{40}$/.test(from);
+		const compared = known
+			? ((await response.json()) as object)
+			: { merge_base_commit: { sha: git(this.origin, "merge-base", decodeURIComponent(from), head) } };
+		const files = git(this.origin, "diff", "--no-renames", "--name-only", range).split("\n").filter(Boolean);
+		return Response.json({ ...compared, files: files.map((filename) => ({ filename })) });
 	}
 
 	readonly merges: { number: number; body: Record<string, unknown>; authorization: string | null }[] = [];
@@ -488,7 +518,7 @@ export class Forge {
 						}
 					}
 				}
-				const response = await fetch(input, init);
+				const response = await this.compared(input, init, await fetch(input, init));
 				if (base && response.ok && ((await response.clone().json()) as { merged?: boolean }).merged) {
 					const pull = this.repo.pulls.find((pull) => pull.number === Number(number))!;
 					// A fast-forward, as the push of a squash on main was: it fails if main moved.
@@ -581,7 +611,7 @@ export function queueSetup(
 	/** Whether each landing token is minted scoped to `workflows: write` only when asked, as the daemon mints them. */
 	scoped = false,
 ) {
-	const forge = new Forge();
+	const forge = new Forge({ ordered: true });
 	// GitHub marks a PR merged once a push brings its head into the base, as the queue's landing does.
 	forge.indirect = true;
 	const queue: OwnQueue = {

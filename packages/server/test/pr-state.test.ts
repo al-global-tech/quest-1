@@ -2,7 +2,7 @@
 
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { PR_STATE, type PrStateRequest, parsePrStateResponse } from "@kixel-ai/quest-core";
+import { PR_STATE, type PrStateRequest, parsePrStateResponse } from "@kixel-ai/quest-protocol/pr-state";
 
 import { ingestTokens, tokenDigests } from "../src/auth";
 import { routes } from "../src/main";
@@ -220,7 +220,7 @@ test("progress reads verified runs in order, with their rulings, and says when u
 	expect(progress[1]).toMatchObject({
 		skipped: false,
 		attempts: [
-			{ level: "M", handBack: false, seats: [{ id: "codex:r1:1", open: true }] },
+			{ level: "M", handBack: false, ordered: true, seats: [{ id: "codex:r1:1", open: true }] },
 			{
 				level: "XL",
 				handBack: false,
@@ -229,7 +229,7 @@ test("progress reads verified runs in order, with their rulings, and says when u
 					{ id: "codex:second:1", seat: "second" },
 				],
 			},
-			{ level: "L", handBack: false, seats: [{ id: "codex:r3:1", open: false }] },
+			{ level: "L", handBack: false, ordered: false, seats: [{ id: "codex:r3:1", open: false }] },
 		],
 	});
 	expect(progress[2]).toMatchObject({

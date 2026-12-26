@@ -13,8 +13,9 @@ import { sendReviews } from "@kixel-ai/quest-cli/review/queue";
 import { QUERY_TOKEN, query as questQuery, SERVER_URL } from "@kixel-ai/quest-cli/telemetry/query";
 import { postIngest } from "@kixel-ai/quest-cli/telemetry/send";
 import { INGEST_TOKEN, INGEST_URL } from "@kixel-ai/quest-cli/telemetry/tokens";
-import { INGEST, QUERY_PATH } from "@kixel-ai/quest-core";
 import { queueReporter } from "@kixel-ai/quest-land/land-events";
+import { INGEST } from "@kixel-ai/quest-protocol/ingest";
+import { QUERY_PATH } from "@kixel-ai/quest-protocol/query";
 import { ingestTokens, queueSenders, tokenDigests } from "@kixel-ai/quest-server/auth";
 import { routes } from "@kixel-ai/quest-server/main";
 import { type Connection, insert } from "@kixel-ai/quest-server/shared/clickhouse";
@@ -100,17 +101,8 @@ test("every payload lands through the CLI's clients and the server, and reads ba
 	const deps = { fetch, now: () => NOW, sleep: async () => {} };
 	// The CLI's own clients, each posting a whole body as its sender builds one.
 	for (const upload of recordsBodies) {
-		const { response, oversized, refused } = await postIngest(
-			fetch,
-			origin + INGEST.records.path,
-			INGEST_SECRET,
-			upload,
-		);
-		expect({ status: response?.status, oversized: oversized.size, refused }).toEqual({
-			status: 200,
-			oversized: 0,
-			refused: undefined,
-		});
+		const { response, refused } = await postIngest(fetch, origin + INGEST.records.path, INGEST_SECRET, upload);
+		expect({ status: response?.status, refused: refused.size }).toEqual({ status: 200, refused: 0 });
 	}
 	for (const upload of reviewsBodies) await sendReviews(`${origin}/ingest`, INGEST_SECRET, deps, upload);
 	// The reporter posts in the background, once it has the repository's ID, so its fetch hands the response back.
@@ -354,7 +346,7 @@ test("revocation after preflight blocks retries and every outcome before inserti
 		body: { error: expect.stringContaining(repository) },
 	});
 	const sent = await postIngest(fetch, origin + INGEST.records.path, INGEST_SECRET, records);
-	expect({ status: sent.response?.status, refused: sent.refused }).toEqual({ status: 422, refused: undefined });
+	expect({ status: sent.response?.status, refused: sent.refused.size }).toEqual({ status: 422, refused: 0 });
 	expect((await post("reviews", reviews, INGEST_SECRET)).status).toBe(422);
 	expect(await listing()).not.toContain(repository);
 	// Outcomes on an uncovered repository's rounds are refused alone and named, so the sender posts again without them.

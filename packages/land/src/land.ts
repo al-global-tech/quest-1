@@ -4,19 +4,14 @@ import { ALLOWS, CONTEXTS, contexts, METHOD_NAMES } from "@kixel-ai/quest-cli/pr
 import { fixEdits } from "@kixel-ai/quest-cli/quest/move";
 import { isolated } from "@kixel-ai/quest-cli/quest/resolve";
 import { committedSources } from "@kixel-ai/quest-cli/quest/tree";
-import {
-	afkUnsure,
-	emptiedEpics,
-	isHoldLabel,
-	isLinkOnlyQuestEdit,
-	isQuest,
-	MANIFEST_FILE,
-	parseQuestManifest,
-	permanent,
-	type Repository,
-	refused,
-	remove,
-} from "@kixel-ai/quest-core";
+import { isQuest, permanent } from "@kixel-ai/quest-core/doc";
+import { emptiedEpics, remove } from "@kixel-ai/quest-core/edit";
+import type { Repository } from "@kixel-ai/quest-core/forge";
+import { isHoldLabel } from "@kixel-ai/quest-core/hold";
+import { MANIFEST_FILE, parseQuestManifest } from "@kixel-ai/quest-core/manifest";
+import { isLinkOnlyQuestEdit } from "@kixel-ai/quest-core/merge";
+import { afkUnsure } from "@kixel-ai/quest-core/pr-body";
+import { evaluatePr, type LandFacts, type PrBlocker } from "@kixel-ai/quest-core/pr-policy";
 import type { WorkflowRun } from "@kixel-ai/quest-github/checks";
 import { appOf } from "@kixel-ai/quest-github/checks";
 import {
@@ -34,7 +29,7 @@ import {
 	unanswered,
 } from "@kixel-ai/quest-github/client";
 import { LAND_CHECK, pinned, type Reason } from "@kixel-ai/quest-github/land";
-import { contributorClearance } from "@kixel-ai/quest-github/review-trust";
+import { contributorClearance, REVIEW_CONTEXT } from "@kixel-ai/quest-github/review-trust";
 import { type Carried, describe, readSignals } from "@kixel-ai/quest-github/signals";
 import { classifyCheck, type Needs, reported } from "@kixel-ai/quest-github/status";
 import { git, mergeConflicts, tryGit, unmerged } from "./land-git";
@@ -43,6 +38,7 @@ const PULL = `query($id: ID!) { node(id: $id) { ... on PullRequest {
 	number body repository { nameWithOwner } state baseRefName headRefOid mergeStateStatus reviewDecision mergeQueueEntry { enqueuedAt } autoMergeRequest { enabledAt }
 	labels(first: 100) { nodes { name } }
 	headRefName headRepository { nameWithOwner }
+	commits(last: 1) { nodes { commit { oid status { context(name: "${REVIEW_CONTEXT}") { state description } } } } }
 } } }`;
 
 /** Read the live pull request fields used by the landing watcher. */
@@ -50,19 +46,48 @@ export async function readPull(github: GitHub, id: string): Promise<ObjectValue>
 	return object((await github.graphql(PULL, { id })).node);
 }
 
+/** GitHub's review decision on `pull`, as `quest status` reports it. */
+const decisionOf = ({ reviewDecision }: ObjectValue): string | null =>
+	typeof reviewDecision === "string" ? reviewDecision.toLowerCase() : null;
+
+/** Why the pick of a live `pull` no longer stands, most pressing first, by what it says and what `read` adds. */
+export function pickBlockers(pull: ObjectValue, read: Partial<LandFacts> = {}): PrBlocker[] {
+	const { body } = pull;
+	if (typeof body !== "string") throw new Error("invalid GitHub response: expected a pull request body");
+	return evaluatePr(
+		{
+			holds: array(object(pull.labels).nodes)
+				.map(({ name }) => ({ label: string(name) }))
+				.filter(({ label }) => isHoldLabel(label)),
+			body,
+			afkUnsure: afkUnsure(body),
+			reviewDecision: decisionOf(pull),
+			...read,
+		},
+		"queue_tick",
+	).blockers;
+}
+
 /**
  * Whether another session holds the PR with a hold label, such as `/quest-iterate`'s `quest:active`, or its description
  * holds an unsettled `AFK (unsure)` decision for `/quest-back`.
  */
 export const isHeld = (pull: ObjectValue): boolean =>
-	array(object(pull.labels).nodes).some((label) => isHoldLabel(string(label.name))) ||
-	(typeof pull.body === "string" && afkUnsure(pull.body) > 0);
+	pickBlockers(pull).some(({ code }) => code === "held" || code === "afk_unsure");
 
-/** Why the live PR description blocks landing, or null if it passes. */
-export function causedByRefusal(pull: ObjectValue): string | null {
-	const body = pull.body;
-	if (typeof body !== "string") throw new Error("invalid GitHub response: expected a pull request body");
-	return refused(body);
+/** Why the live PR description's `## Caused by` blocks landing, or null if it passes. */
+export const causedByRefusal = (pull: ObjectValue): string | null =>
+	pickBlockers(pull).find(({ code }) => code === "caused_by")?.detail ?? null;
+
+/** Why the newest `quest review` status on `head`, as the live `pull` shows it, failed; null when it did not, or the PR shows another head. */
+export function failedReview(pull: ObjectValue, head: string): string | null {
+	const commit = object(object(array(object(pull.commits).nodes)[0]).commit);
+	const status = commit.oid !== head || commit.status == null ? null : object(commit.status).context;
+	if (status == null) return null;
+	const { state, description } = object(status);
+	return state === "FAILURE" || state === "ERROR"
+		? `the ${REVIEW_CONTEXT} status on ${head} is ${state.toLowerCase()}: ${String(description)}`
+		: null;
 }
 
 /**
@@ -137,6 +162,8 @@ export interface Plan {
 	/** Why the repository's settings or the base's rules refuse a merge commit, or null when they allow one. */
 	mergeRefusal: string | null;
 	base: { ref: string; sha: string };
+	/** Whether the base's rules refuse a head with unresolved review threads. */
+	resolvesThreads: boolean;
 	/** All checks required on the base besides `quest land`, from the same ruleset snapshot that judged admission. */
 	required: RequiredCheck[];
 	/** Queued PRs in enqueue order. */
@@ -255,7 +282,7 @@ const THREADS = `query($id: ID!, $after: String) {
 }`;
 
 /** How many of a PR's review threads are unresolved. */
-async function unresolved(github: GitHub, id: string): Promise<number> {
+export async function unresolved(github: GitHub, id: string): Promise<number> {
 	let count = 0;
 	for (let after: string | null = null; ; ) {
 		const threads = object(object(object((await github.graphql(THREADS, { id, after })).node).reviewThreads));
@@ -267,16 +294,17 @@ async function unresolved(github: GitHub, id: string): Promise<number> {
 }
 
 /**
- * What a landing PR's head carries unread: a head the gate merged the base into after its pin carries the pin's
- * signals since the pick, and whatever the retry history carries for the pin or the head.
+ * What a landing PR's `head` carries unread: one the gate wrote after its pin `approved` carries the pin's signals
+ * since the pick, and whatever `fixed`, the retry history, carries for the pin or the head.
  */
-function carriedFrom(node: ObjectValue, carried: QueueOptions["carried"]): Carried | undefined {
-	const request = object(node.autoMergeRequest);
-	const head = string(node.headRefOid);
-	const approved = pinned(typeof request.commitBody === "string" ? request.commitBody : "");
-	const fixed = carried?.(Number(node.number), approved ?? head);
-	if (approved === null || approved === head) return fixed;
-	return { heads: [approved, ...(fixed?.heads ?? [])], picked: fixed?.picked ?? string(request.enabledAt) };
+export function carriedFrom(
+	head: string,
+	approved: string,
+	enabledAt: string,
+	fixed: Carried | undefined,
+): Carried | undefined {
+	if (approved === head) return fixed;
+	return { heads: [approved, ...(fixed?.heads ?? [])], picked: fixed?.picked ?? enabledAt };
 }
 
 /**
@@ -453,6 +481,7 @@ export async function resolveQueue(
 				? `${ref} refuses ${METHOD_NAMES.merge}: ${unmergeable.join("; ")}`
 				: null,
 		base: { ref, sha: sha! },
+		resolvesThreads: resolution,
 		required: baseChecks,
 		queue: [],
 		eject: [],
@@ -467,8 +496,12 @@ export async function resolveQueue(
 		landing.map((node) => Number(node.number)),
 		new Map(
 			landing.flatMap((node) => {
-				const carry = carriedFrom(node, carried);
-				return carry ? [[Number(node.number), carry] as const] : [];
+				const number = Number(node.number);
+				const request = object(node.autoMergeRequest);
+				const head = string(node.headRefOid);
+				const approved = pinned(typeof request.commitBody === "string" ? request.commitBody : "") ?? head;
+				const carry = carriedFrom(head, approved, string(request.enabledAt), carried?.(number, approved));
+				return carry ? [[number, carry] as const] : [];
 			}),
 		),
 	);
@@ -488,19 +521,22 @@ export async function resolveQueue(
 			repository: node.headRepository === null ? null : string(object(node.headRepository).nameWithOwner),
 			branch: string(node.headRefName),
 		};
+		const signals = held.get(entry.number)?.head === head ? held.get(entry.number)!.signals : [];
+		const { blockers } = evaluatePr({ reviewDecision: decisionOf(node), signals }, "queue_tick");
+		const blocked = (code: PrBlocker["code"]) => blockers.some((blocker) => blocker.code === code);
 		const eject = (reason: Reason, detail: string) => plan.eject.push(ejection(entry, reason, detail));
 		if (approved === null) {
 			eject("not_pinned", "auto-merge was enabled without `quest merge --land`, which pins the head to land");
 		} else if (approved !== head) {
 			eject("head_moved", `its head moved from ${approved} to ${head} after it was queued`);
-		} else if (node.reviewDecision === "CHANGES_REQUESTED") {
+		} else if (blocked("changes_requested")) {
 			eject("changes_requested", "a reviewer requested changes");
 		} else if (resolution && (await unresolved(github, entry.id)) > 0) {
 			eject("unresolved_conversations", "it has unresolved review threads; resolve them and land it again");
-		} else if (held.get(entry.number)?.head === head && held.get(entry.number)!.signals.length > 0) {
+		} else if (blocked("signal")) {
 			eject(
 				"unanswered_signal",
-				`its head is held by ${describe(held.get(entry.number)!.signals)}; push a fix, or answer each by a thread reply or a comment linking its review or decision, then land it again`,
+				`its head is held by ${describe(signals)}; push a fix, or answer each by a thread reply or a comment linking its review or decision, then land it again`,
 			);
 		} else {
 			let unmet: { failing: string[]; pending: string[] } = { failing: [], pending: [] };

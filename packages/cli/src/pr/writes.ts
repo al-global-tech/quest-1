@@ -2,16 +2,14 @@
 // label holds and landing `quest iterate`, `ready`, `release`, and `merge` already make.
 import {
 	type Hold,
-	handedBack,
 	type LandingReceipt,
 	type Opening,
 	type OpenPull,
 	type Pick,
-	type PrBodyOp,
 	type PullRequest,
-	patchPrBody,
 	Refusal,
-} from "@kixel-ai/quest-core";
+} from "@kixel-ai/quest-core/forge";
+import { handedBack, type PrBodyOp, patchPrBody } from "@kixel-ai/quest-core/pr-body";
 import {
 	GitHub,
 	type GitHubDependencies,
@@ -128,7 +126,7 @@ export class GitHubWrites {
 	pick(
 		pull: PullRequest,
 		{ head, method, direct }: Pick,
-		options: { picked?: LandRequest["picked"]; unpicked?: boolean } = {},
+		options: Partial<Omit<LandRequest, "sha" | "method" | "direct" | "check">> = {},
 	): Promise<LandingReceipt> {
 		return land(pull, { sha: head, method: method ?? undefined, direct, check: this.check, ...options }, this.deps);
 	}

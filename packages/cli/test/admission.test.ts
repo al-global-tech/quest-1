@@ -2,15 +2,15 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type AdmissionDependencies, admit, PENDING_MS, probe, processAdmission } from "../src/ci/admission";
-import { type Host, Line } from "../src/ci/gate";
+import { type Host, Line, type Pressure } from "../src/ci/gate";
 import { tempDir } from "./fixture";
 
 const GiB = 2 ** 30;
 const signal = new AbortController().signal;
 
-/** Real lines on a 16-CPU, 64 GiB host whose clock and available memory the test controls. */
+/** Real lines on a 16-CPU, 64 GiB host whose clock, available memory, and CPU pressure the test controls. */
 function host() {
-	const state = { now: 10 * PENDING_MS, memory: Infinity };
+	const state = { now: 10 * PENDING_MS, memory: Infinity, cpu: null as Pressure | null };
 	const env = { XDG_STATE_HOME: tempDir() };
 	const now = () => state.now;
 	const notices: string[] = [];
@@ -18,6 +18,7 @@ function host() {
 		slots: 8,
 		idleFloor: true,
 		memory: () => ({ total: 64 * GiB, available: state.memory }),
+		pressure: () => state.cpu,
 	};
 	const deps = {
 		host: capacity,
@@ -55,6 +56,33 @@ test("a fan-out fills the host's memory, and each agent frees its share once it 
 	expect(probe(deps).pending).toBe(1);
 });
 
+test("an agent's reservation shrinks linearly to nothing, whichever way the clock moves", async () => {
+	const { state, deps, atOnce } = host();
+	state.memory = 7 * GiB;
+	const admitted = state.now;
+	expect(await atOnce()).toBe(true);
+	// 7 GiB leaves the 4 GiB one agent needs once at most 3 of the first one's 4 are still reserved, a quarter in.
+	for (const [age, headroom, ready] of [
+		[0, 3, false],
+		[PENDING_MS / 4 - 1000, undefined, false],
+		[PENDING_MS / 4, 4, true],
+		[PENDING_MS / 2, 5, true],
+		[-PENDING_MS / 2, 5, true],
+		[(PENDING_MS * 3) / 4, 6, true],
+	] as const) {
+		state.now = admitted + age;
+		const probed = probe(deps);
+		expect(probed).toMatchObject({ pending: 1, ready });
+		expect(Number.isInteger(probed.memory.headroom)).toBe(true);
+		if (headroom !== undefined) expect(probed.memory.headroom).toBe(headroom * GiB);
+	}
+	// Reservations of different ages add up: a quarter of the first, all of the second.
+	expect(await atOnce()).toBe(true);
+	expect(probe(deps)).toMatchObject({ pending: 2, memory: { headroom: 2 * GiB }, ready: false });
+	state.now = admitted + PENDING_MS;
+	expect(probe(deps)).toMatchObject({ pending: 1, memory: { headroom: 4 * GiB }, ready: true });
+});
+
 test("where the host has no idle floor, as on macOS, the first agent starts whatever memory reads", async () => {
 	const { state, deps, atOnce } = host();
 	state.memory = 0;
@@ -82,6 +110,30 @@ test("a full set of gate slots pauses admission until one frees", async () => {
 	expect(await admit(deps, signal)).toBe(true);
 	expect(notices).toEqual(["busy (queue)", "waiting for a free gate slot before starting an agent"]);
 	expect(waits).toEqual([[start, start + 5000, "queue"]]);
+});
+
+test.each<Pressure>([
+	{ avg10: 50.5, avg60: 30 },
+	{ load1: 2.91, load5: 1.8 },
+])("saturated CPUs pause admission with slots free, and the probe reports %o", async (cpu) => {
+	const { state, deps, notices, atOnce, gated } = host();
+	state.cpu = cpu;
+	expect(probe(deps)).toMatchObject({ cpu: { pressure: cpu, backlog: false }, ready: false, reason: "load" });
+	expect(await atOnce()).toBe(false);
+	// Named before a full line, which a saturated host drains slowly.
+	gated(8);
+	expect(probe(deps).reason).toBe("load");
+	for (const { number } of deps.commands.tickets()) deps.commands.release(number);
+	const waits: string[] = [];
+	deps.waited = async (_start, _end, reason) => void waits.push(reason);
+	const notice = deps.notice;
+	deps.notice = (text) => {
+		notice(text);
+		state.cpu = null;
+	};
+	expect(await admit(deps, signal)).toBe(true);
+	expect(notices).toEqual(["busy (load)", "waiting for CPU pressure to ease before starting an agent"]);
+	expect(waits).toEqual(["load"]);
 });
 
 test("try admission refuses without logging a wait or claiming room, naming memory first", async () => {

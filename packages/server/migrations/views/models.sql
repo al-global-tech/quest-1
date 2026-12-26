@@ -2,7 +2,7 @@
 -- a landed PR to its latest writing (implementing or iterating) session's, review rounds and settled finding outcomes to
 -- their run's, and spend to each session's. A blank or missing build, as older posts carry, reads as `unknown`. Counts
 -- add across repositories, so a reader derives rates from their sums. As in v_model_cells, a PR escaped within 7 days
--- when a breakage was found within 7 days of a landing at least 7 days old.
+-- when a breakage was found by 7 days after a landing at least 7 days old, landing no later than its `escapes_until`.
 CREATE OR REPLACE VIEW ui_rules_deltas AS
 WITH (SELECT aliases FROM v_alias_lookup) AS aliases,
 	(SELECT names FROM v_repository_lookup) AS names, (SELECT holders FROM v_repository_lookup) AS holders,
@@ -18,14 +18,13 @@ spend AS (
 	)
 	GROUP BY id, unresolved, version
 ),
--- The sessions table itself, not v_priced_sessions again: its build and start are all a landing's attribution needs.
 writers AS (
-	SELECT id, unresolved, number, argMax(build(rules_version), start) AS version
+	SELECT id, unresolved, number, argMax(build(rules_version), (start, end, session)) AS version
 	FROM (
 		SELECT if(repository_id != 0, repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= named_at, aliases[repository]), 2)) AS id,
-			if(id = 0, repository, '') AS unresolved, number, rules_version, start
-		FROM sessions FINAL ARRAY JOIN pulls AS number
-		WHERE role IN ('implementing', 'iterating')
+			if(id = 0, repository, '') AS unresolved, number, rules_version, start, end, session
+		FROM v_sessions ARRAY JOIN pulls AS number
+		WHERE hasAny(roles, ['implementing', 'iterating'])
 	)
 	GROUP BY id, unresolved, number
 ), landed AS (
@@ -33,14 +32,14 @@ writers AS (
 		min(landed_at) AS landed_at
 	FROM v_landed GROUP BY id, unresolved, number
 ), bugs AS (
-	SELECT repository_id AS id, culprit AS number, groupArray(at) AS found
+	SELECT repository_id AS id, culprit AS number, groupArray((at, escapes_until)) AS found
 	FROM v_breakage_links WHERE culprit != 0
 	GROUP BY id, number
 ), merges AS (
 	SELECT l.id AS id, l.unresolved AS unresolved, any(l.shown) AS seen, build(w.version) AS version, count() AS merged,
 		countIf(l.landed_at <= now64(3) - INTERVAL 7 DAY) AS mature,
 		countIf(l.landed_at <= now64(3) - INTERVAL 7 DAY
-			AND arrayExists(t -> t BETWEEN l.landed_at AND l.landed_at + INTERVAL 7 DAY, b.found)) AS escapes
+			AND arrayExists(t -> t.1 <= l.landed_at + INTERVAL 7 DAY AND l.landed_at <= t.2, b.found)) AS escapes
 	FROM landed AS l
 	LEFT JOIN writers AS w ON w.id = l.id AND w.unresolved = l.unresolved AND w.number = l.number
 	LEFT JOIN bugs AS b ON b.id = l.id AND b.number = l.number
@@ -117,7 +116,7 @@ WITH
 		FROM v_review_runs GROUP BY id, unresolved, number
 	),
 	bugs AS (
-		SELECT repository_id, culprit, groupArray(at) AS times
+		SELECT repository_id, culprit, groupArray((at, escapes_until)) AS times
 		FROM v_breakage_links GROUP BY repository_id, culprit
 	),
 	if(l.repository_id = 0, l.repository, '') AS missing_name
@@ -134,7 +133,7 @@ SELECT l.repository_id AS repository_id, l.repository AS repository, l.number AS
 		if(r.accepted, '--accept', '')
 	]) AS reasons,
 	toBool(l.landed_at <= now64(3) - INTERVAL 7 DAY) AS mature_7d,
-	toBool(arrayExists(t -> t BETWEEN l.landed_at AND l.landed_at + INTERVAL 7 DAY, b.times)) AS escaped_7d
+	toBool(arrayExists(t -> t.1 <= l.landed_at + INTERVAL 7 DAY AND l.landed_at <= t.2, b.times)) AS escaped_7d
 FROM v_landed AS l
 LEFT JOIN pulls AS p FINAL ON (p.repository_id, if(p.repository_id = 0, p.repository, ''), p.number) = (l.repository_id, missing_name, l.number)
 LEFT JOIN picks AS m ON (m.repository_id, m.number) = (l.repository_id, l.number)
@@ -143,18 +142,26 @@ LEFT JOIN events AS e ON (e.id, e.unresolved, e.number) = (l.repository_id, miss
 LEFT JOIN bugs AS b ON (b.repository_id, b.culprit) = (l.repository_id, l.number) AND l.repository_id != 0
 COMMENT 'Landed PRs with observed merge picks and Ask first signals. Missing telemetry never implies manual selection or eligibility.';
 
+-- A seat that restarts in a fresh session, or falls back to another harness, numbers its rounds from 1 again, so only
+-- its earliest round counts toward the writer's first-round findings.
+CREATE OR REPLACE VIEW v_pr_rounds AS
+SELECT id, unresolved, number, sum(seat_rounds) AS rounds, sum(first_findings) AS first_round_findings
+FROM (
+	SELECT r.id AS id, r.unresolved AS unresolved, r.number AS number,
+		uniqExact(r.harness, r.session, r.round) AS seat_rounds,
+		argMin(r.findings, (if(s.session = '', r.named_at, s.start), r.round, r.session)) AS first_findings
+	FROM v_review_rounds AS r LEFT JOIN (SELECT harness, session, start FROM v_sessions) AS s
+		ON s.harness = r.harness AND s.session = r.session
+	WHERE r.seat != 'shadow'
+	GROUP BY id, unresolved, number, r.seat
+)
+GROUP BY id, unresolved, number
+COMMENT 'Each reviewed PR''s gating rounds and first-round findings, each seat''s first round once however often it restarted';
+
 -- Compute model maturity and escapes from one expansion of v_landed.
 CREATE OR REPLACE VIEW v_model_cells AS
 WITH
 	(SELECT aliases FROM v_alias_lookup) AS aliases,
-	-- Reviews resolve by the ID their post carried, else by the name as of when it was read.
-	rounds AS (
-		SELECT id, unresolved, number,
-			uniqExactIf((harness, session, round), seat != 'shadow') AS rounds,
-			sumIf(findings, round = 1 AND seat != 'shadow') AS first_round_findings
-		FROM v_review_rounds
-		GROUP BY id, unresolved, number
-	),
 	reviewed AS (
 		SELECT DISTINCT if(repository_id != 0, repository_id,
 			tupleElement(arrayLast(x -> tupleElement(x, 1) <= named_at, aliases[repository]), 2)) AS id,
@@ -165,7 +172,7 @@ WITH
 	-- repositories separate as in worked. Only resolved IDs can have admitted breakages.
 	mature AS (
 		SELECT l.repository_id AS id, if(id = 0, l.repository, '') AS unresolved, l.number AS number,
-			true AS merged, countIf(b.culprit != 0 AND b.at BETWEEN l.landed_at AND l.landed_at + INTERVAL 7 DAY) > 0 AS escaped
+			true AS merged, countIf(b.culprit != 0 AND b.at <= l.landed_at + INTERVAL 7 DAY AND l.landed_at <= b.escapes_until) > 0 AS escaped
 		FROM v_landed AS l
 		LEFT JOIN v_breakage_links AS b ON b.repository_id = l.repository_id AND b.culprit = l.number
 		WHERE l.landed_at <= now64(3) - INTERVAL 7 DAY
@@ -194,7 +201,7 @@ WITH
 			countIf(m.merged) AS merged_7d, countIf(m.escaped) AS escaped_7d
 		FROM worked AS w
 		LEFT JOIN mature AS m ON m.id = w.repository_id AND m.unresolved = w.unresolved AND m.number = w.number
-		LEFT JOIN rounds AS r ON r.id = w.repository_id AND r.unresolved = w.unresolved AND r.number = w.number
+		LEFT JOIN v_pr_rounds AS r ON r.id = w.repository_id AND r.unresolved = w.unresolved AND r.number = w.number
 		GROUP BY size, role, model, effort
 	)
 SELECT
@@ -218,9 +225,36 @@ SELECT size, role, model, effort, sessions, cost AS spend_usd,
 FROM v_model_cells
 COMMENT 'Dashboard: lifetime API list-price and $200 subscription-effective cost and quality by size, role, model, and effort';
 
--- when its first writing session started; the plan-advice draw (`plan_advice`, null where no writing session recorded one) of its first writing session to
--- record one, at that session's routed size; whether any of its writing sessions fell past a routed entry; and its
--- lifetime cost, reviews, and escapes. A PR is mature for a window once it landed that many days ago; it
+-- The model each PR's writing sessions spent most on, a routed model with no spend on record ranking last.
+CREATE OR REPLACE VIEW v_pr_writers AS
+WITH (SELECT aliases FROM v_alias_lookup) AS aliases,
+spend AS (
+	SELECT id, unresolved, number, harness, ifNull(tupleElement(s, 1), 'unknown') AS model,
+		ifNull(tupleElement(s, 2), 'unknown') AS effort, sum(tupleElement(s, 3) / length(pulls)) AS cost
+	FROM (
+		SELECT harness, pulls,
+			if(repository_id != 0, repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= named_at, aliases[repository]), 2)) AS id,
+			if(id = 0, repository, '') AS unresolved,
+			arrayFilter(m -> tupleElement(m, 1) IS NOT NULL,
+				arrayMap(m -> (tupleElement(m, 'model'), tupleElement(m, 'effort'), tupleElement(m, 'cost')), models)) AS priced,
+			if(empty(priced), [(model, effort, toFloat64(0))], priced) AS spent
+		FROM v_sessions
+		WHERE hasAny(roles, ['implementing', 'iterating']) AND notEmpty(pulls)
+	) ARRAY JOIN pulls AS number ARRAY JOIN spent AS s
+	GROUP BY id, unresolved, number, harness, model, effort
+)
+SELECT id, unresolved, number, tupleElement(writer, 1) AS harness, tupleElement(writer, 2) AS model,
+	tupleElement(writer, 3) AS effort
+FROM (
+	SELECT id, unresolved, number, argMax((harness, model, effort), (model != 'unknown', cost, harness, model, effort)) AS writer
+	FROM spend GROUP BY id, unresolved, number
+)
+COMMENT 'Each written PR''s one writer: the harness, model and effort its implementing and iterating sessions spent most on (`unknown` when none was recorded), by resolved repository ID (`id`, else its name as `unresolved`)';
+
+-- Each written PR's writer (v_pr_writers) and when its first writing session started; the plan-advice draw
+-- (`plan_advice`, null where no writing session recorded one) of its first writing session to record one, at that
+-- session's routed size; whether any of its writing sessions fell past a routed entry; and its lifetime cost, reviews,
+-- and escapes. A PR is mature for a window once it landed that many days ago; it
 -- escaped within it when a breakage, as maintainer corrections leave it, names it in that many days after landing.
 CREATE OR REPLACE VIEW ui_writer_pulls AS
 WITH (SELECT aliases FROM v_alias_lookup) AS aliases,
@@ -232,53 +266,23 @@ builds AS (
 	FROM quest_trees WHERE repository = 'kixel-ai/quest' GROUP BY rev HAVING uniqExact(commit) = 1
 ),
 writing AS (
-	SELECT harness, session, start, role, size, rules_version, arm, cohort, repository, pulls,
-		if(notEmpty(experiments), experiments,
-			if(cohort IS NOT NULL AND arm IS NOT NULL, map(assumeNotNull(cohort), assumeNotNull(arm)), map())) AS assignments,
+	SELECT harness, session, start, roles, size, arm, cohort, repository, pulls, experiments AS assignments, plan_advice,
+		fell_through,
 		if(repository_id != 0, repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= named_at, aliases[repository]), 2)) AS id,
-		if(id = 0, repository, '') AS unresolved,
-		JSONLength(raw, 'routing', 'passed') > 0 AS fell,
-		JSONExtract(raw, 'routing', 'planAdvice', 'Nullable(Bool)') AS advice,
-		arrayFilter(m -> tupleElement(m, 1) IS NOT NULL,
-			arrayMap(m -> (tupleElement(m, 'model'), tupleElement(m, 'effort'), tupleElement(m, 'cost')), models)) AS priced,
-		if(empty(priced), [(model, effort, toFloat64(0))], priced) AS spent
-	FROM sessions FINAL
-	WHERE role IN ('implementing', 'iterating') AND notEmpty(pulls)
-),
-spend AS (
-	SELECT id, unresolved, number, harness, ifNull(tupleElement(s, 1), 'unknown') AS model,
-		ifNull(tupleElement(s, 2), 'unknown') AS effort, sum(tupleElement(s, 3) / length(pulls)) AS cost
-	FROM writing ARRAY JOIN pulls AS number ARRAY JOIN spent AS s
-	GROUP BY id, unresolved, number, harness, model, effort
-),
-writers AS (
-	SELECT id, unresolved, number, argMax((harness, model, effort), (model != 'unknown', cost, harness, model, effort)) AS writer
-	FROM spend GROUP BY id, unresolved, number
+		if(id = 0, repository, '') AS unresolved
+	FROM v_sessions
+	WHERE hasAny(roles, ['implementing', 'iterating']) AND notEmpty(pulls)
 ),
 firsts AS (
 	SELECT id, unresolved, number, any(repository) AS seen, min(start) AS started_at,
 		-- A later session may enroll in another experiment. Keep each ID's earliest draw independently.
 		mapApply((k, v) -> (k, v.4), minMap(mapApply((k, v) -> (k, (start, harness, session, v)), assignments))) AS experiments,
 		argMinIf(arm, start, arm IS NOT NULL) AS first_arm,
-		argMinIf(cohort, start, arm IS NOT NULL) AS first_cohort, max(fell) AS any_fell,
-		argMinIf(size, start, role = 'implementing') AS routed_size,
-		argMin((advice, size, rules_version), (advice IS NULL, start, harness, session)) AS draw
+		argMinIf(cohort, start, arm IS NOT NULL) AS first_cohort, max(fell_through) AS any_fell,
+		argMinIf(size, start, has(roles, 'implementing')) AS routed_size,
+		argMin(plan_advice, (tupleElement(plan_advice, 1) IS NULL, start, harness, session)) AS draw
 	FROM writing ARRAY JOIN pulls AS number
 	GROUP BY id, unresolved, number
-),
--- A seat that restarts in a fresh session numbers its rounds from 1 again, so only its first session's first round
--- counts toward the writer's first-round findings.
-seats AS (
-	SELECT r.id AS id, r.unresolved AS unresolved, r.number AS number, uniqExact(r.session, r.round) AS rounds,
-		argMin(r.findings, (if(s.session = '', r.named_at, s.start), r.round)) AS first_findings
-	FROM v_review_rounds AS r LEFT JOIN (SELECT harness, session, start FROM v_sessions) AS s
-		ON s.harness = r.harness AND s.session = r.session
-	WHERE r.seat != 'shadow'
-	GROUP BY id, unresolved, number, r.harness, r.seat
-),
-reviews AS (
-	SELECT id, unresolved, number, sum(rounds) AS rounds, sum(first_findings) AS first_round_findings
-	FROM seats GROUP BY id, unresolved, number
 ),
 landed AS (
 	SELECT repository_id AS id, if(id = 0, repository, '') AS unresolved, number, min(landed_at) AS landed_at
@@ -286,8 +290,8 @@ landed AS (
 ),
 escapes AS (
 	SELECT l.id AS id, l.number AS number,
-		countIf(b.at BETWEEN l.landed_at AND l.landed_at + INTERVAL 7 DAY) > 0 AS escaped_7d,
-		countIf(b.at BETWEEN l.landed_at AND l.landed_at + INTERVAL 28 DAY) > 0 AS escaped_28d
+		countIf(b.at <= l.landed_at + INTERVAL 7 DAY AND l.landed_at <= b.escapes_until) > 0 AS escaped_7d,
+		countIf(b.at <= l.landed_at + INTERVAL 28 DAY AND l.landed_at <= b.escapes_until) > 0 AS escaped_28d
 	FROM landed AS l INNER JOIN v_breakage_links AS b ON b.repository_id = l.id AND b.culprit = l.number
 	WHERE l.id != 0
 	GROUP BY id, number
@@ -304,8 +308,7 @@ SELECT multiIf(w.id = 0, w.unresolved, mapContains(names, w.id), names[w.id],
 		holders[f.seen] IN (0, w.id), f.seen, concat(f.seen, ' (id ', toString(w.id), ')')) AS repository,
 	w.id AS repository_id, w.number AS number, nullIf(p.title, '') AS title, p.quest AS quest,
 	if(position(repository, ' ') = 0, concat('https://github.com/', repository, '/pull/', toString(w.number)), NULL) AS pr_url,
-	coalesce(p.size, f.routed_size) AS size, tupleElement(w.writer, 1) AS harness, tupleElement(w.writer, 2) AS model,
-	tupleElement(w.writer, 3) AS effort,
+	coalesce(p.size, f.routed_size) AS size, w.harness AS harness, w.model AS model, w.effort AS effort,
 	concat('writer:', ifNull(size, '-'), ':', harness, ':', model, ':', effort) AS cell,
 	nullIf(f.first_arm, '') AS arm, nullIf(f.first_cohort, '') AS cohort, f.experiments AS experiments, f.draw.1 AS plan_advice,
 	multiIf(match(f.draw.3, '^[0-9]+[.][0-9]+[.][0-9]+$'),
@@ -320,10 +323,10 @@ SELECT multiIf(w.id = 0, w.unresolved, mapContains(names, w.id), names[w.id],
 	c.total_cost AS total_cost, c.total_cost_complete AS total_cost_complete,
 	ifNull(landed_at <= now64(3) - INTERVAL 7 DAY, false)::Bool AS mature_7d, (mature_7d AND e.escaped_7d)::Bool AS escaped_7d,
 	ifNull(landed_at <= now64(3) - INTERVAL 28 DAY, false)::Bool AS mature_28d, (mature_28d AND e.escaped_28d)::Bool AS escaped_28d
-FROM writers AS w
+FROM v_pr_writers AS w
 INNER JOIN firsts AS f ON (f.id, f.unresolved, f.number) = (w.id, w.unresolved, w.number)
 LEFT JOIN builds AS b ON b.rev = f.draw.3
-LEFT JOIN reviews AS r ON (r.id, r.unresolved, r.number) = (w.id, w.unresolved, w.number)
+LEFT JOIN v_pr_rounds AS r ON (r.id, r.unresolved, r.number) = (w.id, w.unresolved, w.number)
 LEFT JOIN pulls AS p ON (p.id, p.unresolved, p.number) = (w.id, w.unresolved, w.number)
 LEFT JOIN landed AS l ON (l.id, l.unresolved, l.number) = (w.id, w.unresolved, w.number)
 LEFT JOIN escapes AS e ON (e.id, e.number) = (w.id, w.number)

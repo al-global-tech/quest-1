@@ -3,7 +3,7 @@
 // PR coverage by host.
 
 import { beforeAll, expect, test } from "bun:test";
-import { ENDED_EXPERIMENTS } from "@kixel-ai/quest-core";
+import { ENDED_EXPERIMENTS } from "@kixel-ai/quest-core/experiments";
 import { pages } from "@kixel-ai/quest-server/dashboards/pages";
 import { parameters, type QueryId, queries } from "@kixel-ai/quest-server/dashboards/queries";
 import { experimentQueries, targets } from "@kixel-ai/quest-server/dashboards/routing";
@@ -140,7 +140,15 @@ beforeAll(async () => {
 		}),
 		writer("w7i", 7, 0.5, { role: "iterating", start: iso(NOW - 39 * DAY), raw: routed({ planAdvice: true }) }),
 		writer("w9", 9, 1, { rules_version: "2885eff", start: iso(NOW) }),
-		session({ repository: REPOSITORY, session: "rv1", harness: "codex", role: "reviewing", pulls: [1], cost: 3 }),
+		session({
+			repository: REPOSITORY,
+			session: "rv1",
+			harness: "codex",
+			role: "reviewing",
+			pulls: [1],
+			cost: 3,
+			models: [spend(SOL.model, SOL.effort, 3)],
+		}),
 		session({ repository: REPOSITORY, session: "rv2", role: "reviewing", pulls: [1], cost: 5 }),
 		session({
 			repository: REPOSITORY,
@@ -151,6 +159,7 @@ beforeAll(async () => {
 			role: "reviewing",
 			pulls: [3],
 			cost: 1,
+			models: [spend(SOL.model, SOL.effort, 1)],
 		}),
 		// The pick restarted on PR 3 in a fresh session, whose rounds number from 1 again.
 		session({
@@ -252,7 +261,7 @@ beforeAll(async () => {
 			session: "rv1",
 			round: 1,
 			finding: 2,
-			reason: "carried",
+			reason: "dropped",
 		},
 	]);
 });
@@ -327,14 +336,14 @@ test("reviewer ROI splits outcomes, unique catches on shared heads, wrong approa
 	]);
 	expect(seats.find((row) => row.effort === "medium")).toMatchObject({ prs: 1, findings_per_pr: 3 });
 	const pick = seats.find((row) => row.seat === "pick" && row.effort === "high")!;
-	// The superseded finding counts in neither rate nor findings, and the open one apart; PR 3's fix stands alone on its
+	// The superseded finding nothing carried counts in findings but neither rate, and the open one apart; PR 3's fix stands alone on its
 	// head, so it is no unique catch and PR 3 no shared PR, and the pick's a.ts:10 is, while the second seat's d.ts:7
 	// sits beside the pick's d.ts:5.
 	expect(pick).toMatchObject({
 		prs: 2,
 		spend_usd: 4,
 		per_pr_usd: 2,
-		findings_per_pr: 2,
+		findings_per_pr: 2.5,
 		shared_prs: 1,
 		unique_per_pr: 1,
 		fixed_findings: 2,
@@ -379,8 +388,8 @@ test("A/B arms count PRs by their assigned arm, unknown apart, with one design's
 	const design = targets(syntheticWriter);
 	// Arm A holds PRs 1 and 4, its target from the cohort's one design.
 	expect(arm(WRITER_COHORT, "A")).toMatchObject({ prs: 2, merged_prs: 2, target_prs: design.A, share: 64 });
-	// The writer also pays for PR 2's fix. Reviews without model breakdowns leave the estimate partial.
-	expect(arm(WRITER_COHORT, "A")!.sub_mean_usd).toBeCloseTo(((6 + 4 + 2) / 66.07 + 2 / 19.42) / 2, 9);
+	// PR 1 also pays for its first review and PR 2's fix. Reviews without model breakdowns leave the estimate partial.
+	expect(arm(WRITER_COHORT, "A")!.sub_mean_usd).toBeCloseTo(((6 + 4 + 2) / 66.07 + (2 + 3) / 19.42) / 2, 9);
 	expect(arm(WRITER_COHORT, "A")!.sub_usd_complete).toBeFalsy();
 	expect((await data("cellPulls", { cell: `arm:${ENDED_WRITER}:B` })).map((x) => x.number)).toEqual([4]);
 	// Its rate counts the landings in its recent window, the last 14 days or since the cohort started if later, as at

@@ -2,7 +2,8 @@
 // It reads no files, environment, or processes; the caller supplies `fetch`, the token, and the clock.
 
 import { createHash } from "node:crypto";
-import { type HoldEnds, type LandingReceipt, type Method, Refusal, type Repository } from "@kixel-ai/quest-core";
+import { type LandingReceipt, type Method, Refusal, type Repository } from "@kixel-ai/quest-core/forge";
+import type { HoldEnds } from "@kixel-ai/quest-core/hold";
 import { enabledHead } from "./activity";
 import { Unreadable } from "./artifact";
 import { cancelled, currentContexts, latestContexts, type RollupContext, type WorkflowRun } from "./checks";
@@ -27,13 +28,16 @@ export type CredentialSource =
 
 /**
  * Whether `head` only merged the base branch, whose tip is `base`, since the commit `reviewed`: whether that is one of
- * its first parents back across clean merges of the base. It throws when it cannot tell.
+ * its first parents back across clean merges of the base. It throws when it cannot tell. `allowGenerated`, false by
+ * default and only for a PR whose author can push, lets those merges also regenerate files the merged base commit's
+ * `[land.generated]` covers.
  */
 export type BaseMergeReaches = (merges: {
 	repository: Repository;
 	head: string;
 	base: string;
 	reviewed: string;
+	allowGenerated?: boolean;
 }) => Promise<boolean>;
 
 /**
@@ -1207,6 +1211,7 @@ const PULL_MUTATIONS: Record<string, { fields: string; landed(pull: ObjectValue)
 		fields: "autoMergeRequest { enabledAt }",
 		landed: (pull) => pull.autoMergeRequest === null,
 	},
+	convertPullRequestToDraft: { fields: "isDraft", landed: (pull) => pull.isDraft === true },
 	markPullRequestReadyForReview: { fields: "isDraft", landed: (pull) => pull.isDraft === false },
 };
 

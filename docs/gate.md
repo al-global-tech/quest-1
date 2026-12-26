@@ -23,6 +23,9 @@ variables a gated build was given. This repository's `just check` and
 
 A nested gate, inside an already admitted command, runs at once.
 
+`--tail <lines>` holds the command's output and prints its last lines once it
+exits, keeping its status, which `| tail` would lose.
+
 Over SSH, gate the remote command on its own non-pty connection. In a POSIX
 shell, use `exec` so the gate replaces the shell as the last command:
 
@@ -38,7 +41,7 @@ remote command.
 ## Admission
 
 Admission is sized from the host, with no configuration. Commands start first
-come, first served, once both hold:
+come, first served, once all hold:
 
 - **A slot is free.** A host has one slot per two logical CPUs, and at least
   one: each command is taken to use 4 CPUs, against twice the CPUs the host has,
@@ -49,6 +52,15 @@ come, first served, once both hold:
   nothing over that minute. On macOS, a command
   starts beside nothing else whatever memory reads, since macOS keeps little
   free and compresses or swaps instead.
+- **The CPUs are not saturated**, whatever saturates them, such as builds inside
+  the Nix daemon or a CI guest. On Linux that is some task waiting for a CPU for
+  40% of the last 10 seconds, or 15% of both the last 10 and 60 (PSI `some` in
+  `/proc/pressure/cpu`). On macOS it is a load average per CPU of 2 over the last
+  minute, or 1.5 over both the last one and five. Windows, and Linux without PSI,
+  skip this check. Once pressure eases, waiting commands start in order, 10
+  seconds apart, until the longer average is below its level too. A command with none
+  running or waiting ahead starts anyway, so a host busy with other work still
+  runs one at a time.
 
 Available memory is Linux's `MemAvailable`, macOS's `vm_stat` with file cache
 and purgeable memory counted as free, as Activity Monitor does, or what Windows
@@ -99,7 +111,8 @@ for tickets.
 ## Cancellation and descendants
 
 Once the command exits, the gate kills any descendant still running, so a build
-or test run leaves nothing behind.
+or test run leaves nothing behind. A gate that cannot confirm within ten
+seconds that a systemd scope emptied exits 1, naming the command's own status.
 
 Cancelling the gate with SIGINT, SIGTERM, or SIGHUP delivers that signal once to
 every process of the command's session. Each runs its own handling, even behind
@@ -115,13 +128,14 @@ The command leads a session of its own, without a controlling terminal: it keeps
 the terminal as its streams, but cannot open `/dev/tty`, and Ctrl-Z suspends only
 Quest. How far ownership reaches depends on the host:
 
-- Linux with a systemd 254+ user manager runs the command in a systemd user scope
-  (`systemd-run --user --scope`) in `background.slice`, whose low CPU weight keeps
-  the desktop session ahead of gated work. The scope holds every descendant,
-  including ones that start their own session; only a process that asks another
-  service manager to start it escapes. A nested gate's scope ends with the
-  enclosing one. A gate that is killed outright leaves its scope running until the
-  next gate reads the line or, at the latest, a minute past the deadline.
+- Linux 5.14+ with a systemd 254+ user manager, whose cgroups the gate can
+  write, runs the command in a systemd user scope (`systemd-run --user --scope`)
+  in `background.slice`, whose low CPU weight keeps the desktop session ahead of
+  gated work. The scope holds every descendant, including ones that start their
+  own session; only a process that asks another service manager to start it
+  escapes. A nested gate's scope ends with the enclosing one. A gate that is
+  killed outright leaves its scope running until the next gate reads the line or,
+  at the latest, a minute past the deadline.
 - macOS, and Linux without such a user manager (as in most containers and on
   Ubuntu 22.04), run the command under `nice -n 10` and own its process group,
   those of a nested gate, and any other group a member's descendants started,
@@ -146,8 +160,8 @@ or `ANTIGRAVITY_CONVERSATION_ID` is set,
 an outermost gate adds a line to the waits log (`$XDG_STATE_HOME/quest/waits`),
 and one it cannot write fails the gate. The line names the command by its program
 and known subcommand alone, and records when it was queued, admitted, and done, and
-`waited`, the milliseconds it waited for a slot (`queue`) and for `memory`. `load`
-is always zero. With host metrics enabled, the gate also uploads the run (see
+`waited`, the milliseconds it waited for a slot (`queue`), for `memory`, and for CPU
+pressure to ease (`load`). With host metrics enabled, the gate also uploads the run (see
 [telemetry](telemetry.md)); neither log measures the command's CPU, memory, or I/O.
 
 ## Admit agents
@@ -155,12 +169,15 @@ is always zero. With host metrics enabled, the gate also uploads the run (see
 `quest admit --probe` prints a read-only JSON snapshot without reserving a
 slot or waiting. It reports `os`, `arch`, `nix` (on PATH outside Windows),
 `pending` agents and `memory` in bytes (`total` usable, `available`, per-agent
-`need` and `headroom` equal to available minus pending reservations). The
-`cpu` object includes the command counts `running` and `queued`, the CPUs they
+`need`, and `headroom`, which is `available` minus what pending agents still
+reserve). The `cpu` object includes the command counts `running` and `queued`, the CPUs they
 are taken to use, `runningCpu` and `queuedCpu` (4 each), the `budget` those are
-held to, `backlog` (no slot is free), and `pressure`, always null. A busy probe
-still exits zero with `ready: false` and `reason` of `memory` or `queue` (null
-when ready). `quest gate status` prints the same snapshot.
+held to, `backlog` (no slot is free), and `pressure`: Linux's stall percentages
+`avg10` and `avg60`, macOS's load averages per CPU `load1` and `load5`, or null
+where neither exists. A busy probe still exits zero with `ready: false` and
+`reason` of `memory`, `load` (the CPUs are saturated), or `queue` (null when
+ready). `quest gate status` prints the same snapshot, whose fields
+`quest schema gate status` prints.
 
 `reviewers` says whether each reviewing CLI (`claude`, `codex`) can run
 there, by the checks behind `quest review --reviewers`, with no model call: a
@@ -184,11 +201,28 @@ accepts Codex and Claude tasks. External host tooling writes
 Missing, unreadable, malformed, stale (`updatedAt` older than 30 minutes), or
 expired (`resetsAt` in the past) snapshots are treated as unknown and omitted.
 
-Before dispatch, run `quest admit --try` on the target host. On busy
-(exit 3), leave one `quest admit` waiting in the background there while
-other work continues. Each success admits one dispatch, which counts for five
-minutes, about as long as an agent takes to start its first build. Admission
-waits for a free gate slot and for one command's memory on top of as much for
-each agent admitted in the last five minutes; on macOS, with none, it skips the
-memory check. Running agents continue and their builds queue independently. Use
-`quest gate -- status` to run an executable named `status`.
+`quest gate admit --rank <file>`, or `-` for stdin, ranks probes you gathered as
+[`quest next --hosts`](pull-requests.md#choose-a-host) does, for a dispatch that
+command did not list. It reads this JSON and prints that `fleet`:
+
+```json
+{
+  "hosts": [{ "host": "builder", "probe": { "ready": true, "...": "..." } },
+            { "host": "mac", "probe": null, "error": "timed out" }],
+  "work": { "action": "dispatch_start", "size": "M", "models": [], "hosts": null, "arm": null, "cohort": null }
+}
+```
+
+`models` is `quest models <size> --json`'s list, `hosts` a quest's as
+`quest unblocked --json` prints it, and `action` is `dispatch_start` or
+`dispatch_iterate`. Only `hosts`, `arm`, and `cohort` may be left out.
+
+Before dispatch, run `quest gate admit --try` on the target host. On busy
+(exit 3), leave one `quest gate admit` waiting in the background there while
+other work continues. Each success admits one dispatch, which stays `pending` for
+five minutes, about as long as an agent takes to start its first build, and
+reserves one command's memory that shrinks linearly to nothing over them.
+Admission waits for the CPUs not to be saturated, a free gate slot, and one
+command's memory on top of those reservations; on macOS, with no agent pending,
+it skips the memory check. Running agents continue and their builds queue independently. Use
+`quest gate -- admit` to run an executable named `admit`, and likewise `status`.

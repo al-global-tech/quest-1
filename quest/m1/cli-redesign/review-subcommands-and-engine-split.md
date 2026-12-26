@@ -31,4 +31,4 @@ Implementation:
 
 ## Related
 
-- [Drop the server's GET /ingest/review-decisions route](/quest/m1/cli-redesign/cli-pr-state-client.md) - what remains of moving `postedLevel` and the other operational reads to `packages/cli/src/telemetry/pr-state.ts`
+- [Drop the server's GET /ingest/review-decisions route](/quest/m1/cli-redesign/cli-pr-state-client.md) - what remains of moving `postedFloor` and the other operational reads to `packages/cli/src/telemetry/pr-state.ts`

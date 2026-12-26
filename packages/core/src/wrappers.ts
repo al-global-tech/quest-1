@@ -41,10 +41,10 @@ export function shellScript(argv: string[]): string | undefined {
 	return flag < 0 ? undefined : argv[flag + 1];
 }
 
-/** The command after wrappers, with any wrapper options the caller collects. */
+/** The command after wrappers, with any wrapper options the caller collects; `quest` gets its arguments past the global options, then all of them. */
 export function unwrap(
 	argv: string[],
-	options: { env?: Set<string>; wrappers?: Set<string>; quest?(args: string[]): void } = {},
+	options: { env?: Set<string>; wrappers?: Set<string>; quest?(args: string[], all: string[]): void } = {},
 ): { argv: string[] } {
 	let rest = argv;
 	for (;;) {
@@ -88,7 +88,7 @@ export function unwrap(
 			rest = ["sh", "-c", args[at + 1]!];
 		} else if (name === "quest") {
 			const command = questCommand(args);
-			options.quest?.(command);
+			options.quest?.(command, args);
 			if (command[0] === "gate") {
 				const next = gateCommand(command.slice(1));
 				if (!next.length) break;
@@ -115,13 +115,8 @@ function nixCommand(args: string[], legacy: boolean): number {
 	return -1;
 }
 
-/** Every option of `quest gate`, by name. The CLI registers these, and `gateBoundary` reads past them. */
-export const GATE_OPTIONS = {
-	timeout: {
-		value: "duration",
-		description: "Time from admission, such as 90m, 2h, or 250ms (default: 55m; none for a nested gate)",
-	},
-} as const satisfies Record<string, { value: string; description: string }>;
+/** The options of `quest gate` (and the global `--root`) that take a value. */
+const GATE_VALUES = ["--root", "--timeout", "--tail"];
 
 /** The options before a gated executable, each of which takes a value: `quest gate`'s and the global `--root`. */
 const GATE_VALUES = ["root", ...Object.keys(GATE_OPTIONS)].map((name) => `--${name}`);

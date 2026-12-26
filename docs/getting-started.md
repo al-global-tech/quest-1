@@ -30,7 +30,7 @@ auto-merge allowed):
   commit when several are; `--squash` or `--rebase` picks another.
 
 Nix, `quest.toml`, a Kixel Quest server, and token-max are optional.
-Only `quest records flush` and `quest implementer` need token-max.
+Only `quest records flush` needs token-max.
 
 ## Set it up
 
@@ -117,9 +117,9 @@ changes (releases, destructive production data/schema changes, `CODEOWNERS` or
 merge-gate/workflow-permission widenings), dramatic changes in direction
 (overriding a settled plan/goal, major API/wire/architecture pivots, untracked
 feature/API PRs), non-bot external PRs, review locks, or unsettled
-decisions. Trivial
-post-review edits skip re-review, except on a PR changing `.github/workflows/`
-or `.github/actions/`, which still requires a review covering the head.
+decisions. A push after the review that changes only documentation or comments
+needs no new one, except on a PR changing `.github/workflows/` or
+`.github/actions/`.
 The quest is complete, its plan leaves the tree, and the quests that required it
 can become ready.
 

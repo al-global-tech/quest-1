@@ -1,17 +1,16 @@
 // Reading who holds a PR: its `quest:*` labels, the events that added them, and a draft its starter still holds.
 // Taking and releasing holds stays in the CLI.
+
+import type { HoldFact, PullRequest, StarterHold } from "@kixel-ai/quest-core/forge";
 import {
 	ACTIVE_LABEL,
 	AWAITING_PICK_LABEL,
 	type HeldPull,
 	type HoldEnds,
-	type HoldFact,
-	handedBack,
 	isHoldLabel,
 	latestHold,
-	type PullRequest,
-	type StarterHold,
-} from "@kixel-ai/quest-core";
+} from "@kixel-ai/quest-core/hold";
+import { handedBack } from "@kixel-ai/quest-core/pr-body";
 import { eachPull } from "./batch";
 import {
 	array,
@@ -36,7 +35,7 @@ const FIELDS = `{
 	${HOLD_FIELDS}
 	id url state updatedAt baseRefName baseRefOid headRefName headRefOid mergeStateStatus reviewDecision isMergeQueueEnabled isInMergeQueue
 	mergeQueueEntry { state } autoMergeRequest { enabledAt }
-	isCrossRepository viewerDidAuthor viewerCanLabel
+	isCrossRepository headRepository { nameWithOwner } viewerDidAuthor viewerCanLabel
 }`;
 
 const READ = `query HoldOwnership($owner: String!, $repo: String!, $number: Int!) {
@@ -78,6 +77,10 @@ export interface Snapshot {
 	queueState: string | null;
 	/** Whether auto-merge is on, which also queues it for `quest land`. */
 	autoMerge: boolean;
+	/** Whether its head branch is in another repository, such as a fork. */
+	crossRepository: boolean;
+	/** The `owner/repo` that holds its head branch, or null once deleted. */
+	headRepository: string | null;
 	/** The viewer authored this fork PR and cannot edit its labels. */
 	forkAuthorWithoutLabels: boolean;
 	/** The hold labels on the PR. */
@@ -153,6 +156,8 @@ function snapshotOf(row: ObjectValue): Snapshot {
 		queued: row.isInMergeQueue === true,
 		queueState: row.mergeQueueEntry == null ? null : string(object(row.mergeQueueEntry).state),
 		autoMerge: row.autoMergeRequest != null,
+		crossRepository: row.isCrossRepository === true,
+		headRepository: row.headRepository == null ? null : string(object(row.headRepository).nameWithOwner),
 		forkAuthorWithoutLabels:
 			row.isCrossRepository === true && row.viewerDidAuthor === true && row.viewerCanLabel === false,
 		labels: labels.filter(isHoldLabel),

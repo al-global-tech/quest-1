@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createHash, generateKeyPairSync } from "node:crypto";
 import { readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { GITHUB_READ_TOKEN, GITHUB_READ_TOKEN_REJECTED } from "@kixel-ai/quest-core";
 import { GitHubReader, memoryResponseCache } from "@kixel-ai/quest-github/client";
+import { GITHUB_READ_TOKEN, GITHUB_READ_TOKEN_REJECTED } from "@kixel-ai/quest-protocol/ingest/github-token";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import type { Output } from "../src/commands/cli";
 import { main } from "../src/main";
@@ -394,6 +394,8 @@ describe("readTokenResolver", () => {
 			}
 			const auth = new Headers(init?.headers).get("authorization") ?? "";
 			seenTokens.push(auth);
+			if (url.pathname === "/repos/kixel-ai/quest/collaborators/kixelated/permission")
+				return Response.json({ permission: "admin" });
 			const { query } = JSON.parse(String(init?.body)) as { query: string };
 			if (query.includes("pullRequest(number: $number)"))
 				return Response.json({

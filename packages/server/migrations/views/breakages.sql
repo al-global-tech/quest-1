@@ -147,21 +147,26 @@ LEFT JOIN pulls AS c FINAL ON c.repository_id = f.repository_id AND c.number = f
 LEFT JOIN (SELECT * FROM culprit_pulls FINAL WHERE NOT missing) AS u
 	ON u.repository_id = f.repository_id AND u.number = f.chosen;
 
+-- A fix can open before its culprit lands, so a bug escapes any landing up to its fix's own, not only up to its report.
+-- Hosts, the queue and GitHub keep separate clocks, so `escapes_until` allows the five minutes ingest accepts of skew.
 CREATE OR REPLACE VIEW v_breakages AS
-SELECT * FROM v_folded_breakages(corrected = true)
-COMMENT 'Escaped bugs folded from admitted breakage reports and maintainer decisions, by repository ID';
+SELECT b.*, greatest(b.at, l.landed_at) + INTERVAL 5 MINUTE AS escapes_until
+FROM v_folded_breakages(corrected = true) AS b
+LEFT JOIN (SELECT repository_id, number, landed_at FROM v_landed WHERE repository_id != 0) AS l
+	ON l.repository_id = b.fix_repository_id AND l.number = b.fix
+COMMENT 'Escaped bugs folded from admitted breakage reports and maintainer decisions, by repository ID; a culprit that landed after `escapes_until` cannot have caused its bug';
 
 -- ClickHouse plans a view again at each reference but a scalar subquery once per query, however deeply views nest it.
 -- Folding breakages is the costliest of them to plan, so views needing only their keys read v_breakage_links.
 CREATE OR REPLACE VIEW v_breakage_lookup AS
-SELECT groupArray((repository_id, culprit, fix_repository_id, fix, at)) AS links FROM v_breakages
-COMMENT 'One row: the culprit, fix and time of every escaped bug in v_breakages';
+SELECT groupArray((repository_id, culprit, fix_repository_id, fix, at, escapes_until)) AS links FROM v_breakages
+COMMENT 'One row: the culprit, fix, time and latest culprit landing of every escaped bug in v_breakages';
 
 CREATE OR REPLACE VIEW v_breakage_links AS
 SELECT tupleElement(link, 1) AS repository_id, tupleElement(link, 2) AS culprit, tupleElement(link, 3) AS fix_repository_id,
-	tupleElement(link, 4) AS fix, tupleElement(link, 5) AS at
+	tupleElement(link, 4) AS fix, tupleElement(link, 5) AS at, tupleElement(link, 6) AS escapes_until
 FROM (SELECT arrayJoin((SELECT links FROM v_breakage_lookup)) AS link)
-COMMENT 'The culprit, fix and time of each escaped bug in v_breakages, folded once per query however many views read it';
+COMMENT 'The culprit, fix, time and latest culprit landing of each escaped bug in v_breakages, folded once per query however many views read it';
 
 CREATE OR REPLACE VIEW v_reported_breakages AS
 SELECT * FROM v_folded_breakages(corrected = false)
@@ -169,20 +174,16 @@ COMMENT 'Admitted breakage reports folded by repository ID before maintainer dec
 
 -- 0023's culprit rates, with a landed head's tier from v_pr_review_coverage so a queue-moved branch keeps its tier.
 CREATE OR REPLACE VIEW ui_culprits AS
-WITH writers AS (
-	SELECT DISTINCT repository_id, if(repository_id = 0, repository, '') AS unresolved, number, model FROM v_session_pulls
-	WHERE role IN ('implementing', 'iterating') AND notEmpty(model)
-)
 SELECT days, repository, model, risk_tier, count() AS merged, countIf(culprit) AS culprit_count
 FROM (
-	SELECT c.repository AS repository, c.landed_at AS at, nullIf(w.model, '') AS model, c.tier AS risk_tier,
+	SELECT c.repository AS repository, c.landed_at AS at, nullIf(nullIf(w.model, ''), 'unknown') AS model, c.tier AS risk_tier,
 		(c.repository_id, c.number) IN (SELECT repository_id, culprit FROM v_breakage_links WHERE at <= now64(3)) AS culprit
 	FROM v_pr_review_coverage AS c
-	LEFT JOIN writers AS w ON w.repository_id = c.repository_id AND w.unresolved = c.unresolved AND w.number = c.number
+	LEFT JOIN v_pr_writers AS w ON w.id = c.repository_id AND w.unresolved = c.unresolved AND w.number = c.number
 ) ARRAY JOIN [1, 7, 30] AS days
 WHERE at BETWEEN now64(3) - toIntervalDay(days) AND now64(3)
 GROUP BY days, repository, model, risk_tier
-COMMENT 'Dashboard: landed and culprit PRs per window, repository, writer model, and passing review tier';
+COMMENT 'Dashboard: landed and culprit PRs per window, repository, the one model that wrote most of each, and passing review tier';
 
 -- Escaped bugs with their culprit's writers and reviewers (as its PR body recorded them and as sessions and review
 -- rounds observed them), their finder, and their fix, which may be in another repository, each joined by repository ID.
@@ -199,9 +200,9 @@ WITH
 				arraySort(m -> (-tupleElement(m, 'cost'), tupleElement(m, 'model'), tupleElement(m, 'effort')),
 					arrayFilter(m -> tupleElement(m, 'model') IS NOT NULL, models)) AS ran,
 				if(empty(ran), (model, effort), (tupleElement(ran[1], 'model'), tupleElement(ran[1], 'effort'))) AS writer,
-				has(groupArray((harness, session)) OVER (PARTITION BY id, number), (harness, ifNull(parent, ''))) AS nested
+				has(groupArrayArray(arrayMap(x -> (harness, x), snapshots)) OVER (PARTITION BY id, number), (harness, ifNull(parent, ''))) AS nested
 			FROM v_sessions ARRAY JOIN pulls AS number
-			WHERE role IN ('implementing', 'iterating')
+			WHERE hasAny(roles, ['implementing', 'iterating'])
 		)
 		WHERE id != 0 AND tupleElement(writer, 1) IS NOT NULL AND NOT (nested AND model IS NULL)
 		GROUP BY id, number
@@ -248,7 +249,7 @@ SELECT days, culprit_repository AS repository, found_at, incident, culprit_title
 		AS culprit_url,
 	if(position(fix_repository, ' ') = 0, concat('https://github.com/', fix_repository, '/pull/', toString(fix)), NULL) AS fix_url
 FROM (
-	SELECT b.repository AS culprit_repository, b.at AS found_at, nullIf(b.incident, '') AS incident,
+	SELECT b.repository AS culprit_repository, b.at AS found_at, b.escapes_until AS escapes_until, nullIf(b.incident, '') AS incident,
 		nullIf(c.title, '') AS culprit_title, b.found AS found, b.reviewer AS finder_reviewer, b.culprit_tier AS culprit_tier,
 		nullIf(b.culprit, 0) AS culprit, b.fix_repository AS fix_repository, nullIf(b.fix, 0) AS fix,
 		coalesce(l.landed_at, b.culprit_merged) AS culprit_landed
@@ -258,5 +259,5 @@ FROM (
 		ON l.repository_id = b.repository_id AND l.number = b.culprit
 ) ARRAY JOIN [0, 1, 7, 30] AS days
 WHERE found_at <= now64(3) AND (days = 0 OR found_at >= now64(3) - toIntervalDay(days))
-	AND (culprit_landed IS NULL OR found_at >= culprit_landed)
+	AND (culprit_landed IS NULL OR culprit_landed <= escapes_until)
 COMMENT 'Dashboard: escaped bugs per window (0 is lifetime) and culprit repository';

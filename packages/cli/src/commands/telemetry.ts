@@ -2,18 +2,12 @@
 
 import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { homedir, hostname } from "node:os";
-import {
-	FINDERS,
-	type Finder,
-	InputError,
-	type PullRequest,
-	QUERY_FORMATS,
-	type QueryFormat,
-	SIZES,
-	type Size,
-} from "@kixel-ai/quest-core";
+import { hostname } from "node:os";
+import { FINDERS, type Finder } from "@kixel-ai/quest-core/breakage";
+import { SIZES, type Size } from "@kixel-ai/quest-core/doc";
+import { InputError, type PullRequest } from "@kixel-ai/quest-core/forge";
 import { GitHub } from "@kixel-ai/quest-github/client";
+import { QUERY_FORMATS, type QueryFormat } from "@kixel-ai/quest-protocol/query";
 import { Argument, Option } from "commander";
 import { currentRepository } from "../pr/claims";
 import { readWaits } from "../pr/waits";
@@ -22,7 +16,6 @@ import { lockFile } from "../sys/lock";
 import { removeSender } from "../sys/service";
 import { envSession, envSessions } from "../sys/session";
 import { type FlushDependencies, flush, RECORDS_INTERVAL, schedule } from "../telemetry/flush";
-import { implementerLine, invokingSession, sessionWriter } from "../telemetry/implementer";
 import { QUERY_TOKEN, query, SCHEMA_SQL, SERVER_URL } from "../telemetry/query";
 import { namedHarness, type RouteOptions, routeCommand, routeOptions, saveRoute } from "../telemetry/route-command";
 import { BACKOFF_START, background, parseInstant, reportIncident } from "../telemetry/send";
@@ -30,30 +23,6 @@ import { pricingKey, runTokenMax } from "../telemetry/sessions";
 import { INGEST_TOKEN, INGEST_URL } from "../telemetry/tokens";
 import { nonEmpty, positiveInteger } from "./arguments";
 import { type Cli, DOCS, JsonOption, PR_ARGUMENT, UsageError } from "./cli";
-
-/** Register `quest implementer`. */
-export function registerImplementer(cli: Cli): void {
-	const { print, program } = cli;
-	program
-		.command("implementer")
-		.summary("Print the running agent session's Implementer line, read from its transcript")
-		.description(
-			"Print the `Implementer: <harness>, <model>, <effort>` line of the running agent session, naming the " +
-				"model and effort with the most spend in its transcript, or in Antigravity its routed entry. In Claude Code, run it outside any `sh -c` script " +
-				"with quest setup's hook installed. Fails outside an agent session, without token-max, or when the " +
-				"session cannot be told apart.\n\n" +
-				`${DOCS}/routing.md`,
-		)
-		.addOption(new Option("--claude-session <id>").argParser(nonEmpty).hideHelp())
-		.action((options: { claudeSession?: string }) => {
-			const writer = sessionWriter(invokingSession(process.env, options.claudeSession), {
-				env: process.env,
-				home: homedir(),
-				sessions: runTokenMax,
-			});
-			print(implementerLine(writer));
-		});
-}
 
 /** Register `quest writer`. */
 export function registerWriter(cli: Cli): void {
@@ -100,6 +69,8 @@ export function registerQuery(cli: Cli): void {
 				`${QUERY_TOKEN}, or with both from $XDG_CONFIG_HOME/quest/query.json when ${QUERY_TOKEN} is unset. ` +
 				"Start from the curated v_* views, which --schema lists before the raw tables. Queries stop at 10 " +
 				"seconds or 100,000 rows.\n\n" +
+				"Exits 0 when done, 2 for invalid arguments, and 1 for other failures, such as a missing token or a " +
+				"statement the server refuses.\n\n" +
 				`${DOCS}/telemetry.md#querying-telemetry`,
 		)
 		.argument("[sql]", "The SQL statement, or - to read it from stdin")

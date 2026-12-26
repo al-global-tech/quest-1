@@ -1,6 +1,6 @@
 // What became of each finding across rounds, sessions, and the PRs it was posted on.
 
-import type { FindingOutcome, FindingRef } from "@kixel-ai/quest-core";
+import type { FindingOutcome, FindingRef } from "@kixel-ai/quest-core/reviews";
 import { securityFinding } from "@kixel-ai/quest-github/review-trust";
 import type { Open } from "./seats";
 import { type Session, type State, samePull } from "./state";
@@ -57,8 +57,7 @@ export function settledOutcomes(
 	const superseded: FindingOutcome[] = [];
 	if (round.unchanged) return { settled, superseded };
 	for (const { number, disposition, reason } of round.earlier?.findings ?? []) {
-		const { session, index } = opens[number - 1]!;
-		const copy = copyOf(session, index);
+		const { copy } = opens[number - 1]!;
 		if (copy === null) continue;
 		if (disposition === "open") {
 			const finding = round.findings.findIndex((each) => each.carries === number) + 1;

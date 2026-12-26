@@ -13,9 +13,9 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { delimiter, dirname, join, resolve } from "node:path";
-
+import { splitJunit } from "@kixel-ai/quest-core/ci-reports";
+import { HOST, type Host } from "@kixel-ai/quest-core/doc";
 import {
-	type Host,
 	MANIFEST_FILE,
 	type Manifest,
 	type ManifestTask,
@@ -23,17 +23,16 @@ import {
 	pickTasks,
 	reachedPaths,
 	redeclaredTasks,
-	SHIM_FIRST,
 	shellPatterns,
-	splitJunit,
-	type TaskResult,
+	TASK_TIERS,
 	type TaskTier,
-	type TaskUnit,
-	taskNamesFit,
 	unitMatches,
-	unitNameSegment,
 	variableProblem,
-} from "@kixel-ai/quest-core";
+} from "@kixel-ai/quest-core/manifest";
+import { SHIM_FIRST } from "@kixel-ai/quest-core/wrappers";
+import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
+import { type TaskResult, type TaskUnit, taskNamesFit } from "@kixel-ai/quest-protocol/task-cache";
+import { unitNameSegment } from "@kixel-ai/quest-protocol/unit-name";
 import { GitError, git } from "../sys/git";
 import { cancelled, follow, interrupts, requested, signalGroup } from "../sys/interrupt";
 import { programCommand, questExecutable, requireProgram, which } from "../sys/program";
@@ -104,6 +103,8 @@ export interface TestOptions {
 	os: Host[];
 	/** Stop every task at the first failure. */
 	failFast: boolean;
+	/** How many milliseconds a task fail-fast stopped has before it is killed, `CANCEL_GRACE` by default. */
+	grace?: number;
 	/**
 	 * On a `pr` or `gate` run, finish the `fast` phase's tests before starting any `main` task, and skip those after a
 	 * `fast` failure; false runs both phases at once, as other tiers always do.
@@ -525,6 +526,23 @@ function explainKey(name: string, key: { digest: string; material: KeyMaterial }
 	return lines.map((line) => `${name} ${line.join(" ")}\n`).join("");
 }
 
+/** What `quest test --query` prints: a GitHub Actions matrix with an entry per picked task and operating system. */
+export const queryOutput = s.object({
+	include: s.array(
+		s.object({
+			task: s.string(),
+			os: s.enum(HOST),
+			/** Null for a setup step. */
+			tier: s.nullable(s.enum(TASK_TIERS)),
+			tags: s.array(s.string()),
+			after: s.array(s.string()),
+			nix: s.boolean,
+			capabilities: s.array(s.string()),
+			caches: s.array(s.string()),
+		}),
+	),
+});
+
 /** Run, or with `query` or `explainKey` print about, the tasks `options` picks, returning the exit status. */
 export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	const explained = options.explainKey;
@@ -624,7 +642,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				caches: task.caches,
 			}));
 		});
-		io.stdout(`${JSON.stringify({ include })}\n`);
+		io.stdout(`${JSON.stringify({ include } satisfies Infer<typeof queryOutput>)}\n`);
 		return 0;
 	}
 	// An opted-in host's gate log names each run's task and context.
@@ -1188,7 +1206,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				if (outcome === "failed" && options.failFast && !stopping) {
 					stopping = true;
 					signalAll("SIGTERM");
-					failFastKill = setTimeout(() => signalAll("SIGTERM"), CANCEL_GRACE);
+					failFastKill = setTimeout(() => signalAll("SIGTERM"), options.grace ?? CANCEL_GRACE);
 				}
 			};
 			/**

@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { isQuest } from "@kixel-ai/quest-core";
+import { isQuest } from "@kixel-ai/quest-core/doc";
 import { array, link, type ObjectValue, object, string } from "@kixel-ai/quest-github/client";
 import { gitAuthentication } from "@kixel-ai/quest-github/git-auth";
 import { githubApp } from "@kixel-ai/quest-protocol/github-app";
@@ -65,7 +65,11 @@ export async function github(id: number, pem: string, sleep: (ms: number) => Pro
 	const client = await githubApp({ id, pem, userAgent: "quest-server" });
 	const request = (path: string, method: string, token: string, body?: object) =>
 		client.request(path, token, { method, body });
-	const app = async (path: string, method: string, body?: object) => request(path, method, await client.jwt(), body);
+	/** Send a request as the App itself, retrying a GET as {@link read} does. */
+	const app = async (path: string, method: string) => {
+		const credential = await client.jwt();
+		return method === "GET" ? read(path, credential) : request(path, method, credential);
+	};
 	const cached = flights<number, string>();
 	const refreshed = flights<number, string>();
 	/**

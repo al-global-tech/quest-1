@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { INGEST } from "@kixel-ai/quest-core";
+import { INGEST } from "@kixel-ai/quest-protocol/ingest";
 import { ingestTokens } from "@kixel-ai/quest-server/auth";
 import { owners } from "@kixel-ai/quest-server/main";
 import { ciPost, ciRun, DOTTED_TOKEN, digest, ingestServer, QUERY_TOKEN, QUEST_ID, record, TOKEN } from "./server";
@@ -32,7 +32,7 @@ test("refuses missing or wrong tokens, other methods, malformed or oversized bod
 		}),
 	).toBe(400);
 	expect(await status(INGEST.quota.path, "x".repeat(INGEST.quota.limit + 1))).toBe(413);
-	// Each parser takes these, but no column could hold them.
+	// No column could hold these.
 	expect(
 		await status(INGEST.records.path, {
 			repositoryId: QUEST_ID,

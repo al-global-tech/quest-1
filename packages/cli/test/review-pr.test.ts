@@ -1,14 +1,15 @@
 import { afterEach, expect } from "bun:test";
 import { chmodSync, existsSync, readFileSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
+import type { Status } from "@kixel-ai/quest-core/forge";
 import { GitHub } from "@kixel-ai/quest-github/client";
 import { bodyDigest } from "@kixel-ai/quest-github/review-trust";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
+import { covered } from "../src/review/covered";
 import { flushReviews } from "../src/review/queue";
 import { pullMerged, selectPull } from "../src/review/record";
-import { review } from "../src/review/review";
 import type { Started } from "../src/review/types";
-import { asked, FINDING, fakes, git, quest, questFrom, setup, write } from "./review-fakes";
+import { asked, FINDING, fakes, git, quest, questFrom, review, setup, write } from "./review-fakes";
 import { type FakePull, onGitHub } from "./review-shared";
 
 afterEach(() => {
@@ -50,6 +51,71 @@ function fixture() {
 	const args = ["--root", repo, "review"];
 	return { ...s, pull, writes, head, args };
 }
+
+fakes("--if-needed skips a round only for a head a counting review covers", async () => {
+	const { repo, writes, head, pull } = fixture();
+	writes.pushAccess["upstream/widget"] = true;
+	const github = () => ({
+		token: "token",
+		fetch: globalThis.fetch,
+		now: Date.now,
+		sleep: async () => {},
+		warn: () => {},
+		quota: "fail" as const,
+	});
+	const deps = { github, reader: async () => new GitHub(github()), warn: () => {} };
+	const counts = {
+		head,
+		author: { login: "stranger", access: "read" },
+		reviewRecord: { state: "current", head, localReview: true, askFirst: [] },
+		securityPass: "clear",
+		securityPassExempt: false,
+		decisions: "clear",
+		checks: { failing: [] },
+	};
+	const why = async (change: object = {}, failed = false, body = "") => {
+		const selected = await selectPull(repo, url, undefined, deps);
+		return covered(
+			repo,
+			{},
+			{ ...deps, selected },
+			async () => ({ ...counts, ...change }) as unknown as Status,
+			async () => failed,
+			async () => body,
+		);
+	};
+	const writer = { author: { login: "stranger", access: "write" }, securityPass: null };
+	expect(await why()).toBe(`the review of ${head} counts on this head`);
+	expect(await why(writer)).toContain("counts on this head");
+	for (const change of [
+		{ head: "b".repeat(40) },
+		{ reviewRecord: null },
+		{ reviewRecord: { ...counts.reviewRecord, localReview: false } },
+		{ decisions: "pending" },
+		{ checks: { failing: [{ name: "quest review" }] } },
+		{ securityPass: "stale-body" },
+	])
+		expect(await why(change), JSON.stringify(change)).toBeNull();
+	// A flagged decision counts once a maintainer's entry names its place, though not on a contributor's own body.
+	const flagged = "## Review\n\n- `pick` `src/a.ts:3`: retries\n";
+	const settled = `${flagged}\n## Decisions\n\n- Maintainer: \`src/a.ts:3\` keep it\n`;
+	const pending = { ...writer, decisions: "pending" };
+	expect(await why(pending, false, flagged)).toBeNull();
+	expect(await why(pending, false, settled)).toContain("counts on this head");
+	expect(await why({ decisions: "pending" }, false, settled)).toBeNull();
+	// A stale review covers a writer's later edit to documentation alone, never a contributor's.
+	git(repo, "checkout", "-q", "--detach", head);
+	write(repo, "README.md", "# Widget\n");
+	git(repo, "add", ".");
+	git(repo, "commit", "-qm", "docs");
+	pull.sha = git(repo, "rev-parse", "HEAD");
+	git(repo, "push", "-q", "upstream", "HEAD:refs/pull/7/head");
+	const stale = { head: pull.sha, reviewRecord: { ...counts.reviewRecord, state: "stale" } };
+	expect(await why({ ...writer, ...stale })).toContain("only documentation or comments changed");
+	expect(await why(stale)).toBeNull();
+	// Nor once a newer round failed, whose findings the edit may leave open.
+	expect(await why({ ...writer, ...stale }, true)).toBeNull();
+});
 
 fakes("--pr selects the repository, permission, PR and base tip in one GraphQL request", async () => {
 	const { repo, writes, head, pull } = fixture();
@@ -243,7 +309,7 @@ fakes("--pr rounds and refutations follow the PR through takeover", async () => 
 	const checkout = [...args, "--branch", "main", "--base", "upstream/main", "--harness", "codex"];
 	const third = await quest(...checkout, ...responses);
 	expect(third.code, third.stderr).toBe(0);
-	expect(third.stdout).toContain("next respond");
+	expect(third.stdout).toContain("next escalate");
 	// The third round is told what the second refuted, so it does not report it again as new.
 	expect(calls().at(-1)!.stdin).toContain("Checked against the head.");
 	expect(writes.posts.map((post) => post.runs[0]!.rounds[0]!.round)).toEqual([1, 2, 3]);
@@ -324,7 +390,7 @@ fakes("a checkout round between PRs survives a reopening and a replacement", asy
 	pulls.push({ number: 7, body: "" });
 	const third = await quest(...args, ...responses);
 	expect(third.code, third.stderr).toBe(0);
-	expect(third.stdout).toContain("next respond");
+	expect(third.stdout).toContain("next escalate");
 	pulls[0]!.number = 8;
 	const fourth = await quest(...args, ...responses);
 	expect(fourth.code, fourth.stderr).toBe(0);

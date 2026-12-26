@@ -5,7 +5,7 @@ import { accessSync, constants, existsSync, readFileSync, writeFileSync } from "
 import { join, resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { baseMergeReaches } from "@kixel-ai/quest-cli/pr/base-merge";
-import { afkUnsure, type Repository, type Signal } from "@kixel-ai/quest-core";
+import type { Repository, Signal } from "@kixel-ai/quest-core/forge";
 import { enabledHead, headBefore } from "@kixel-ai/quest-github/activity";
 import {
 	array,
@@ -22,7 +22,16 @@ import {
 import type { Reason } from "@kixel-ai/quest-github/land";
 import { lacksApproval } from "@kixel-ai/quest-github/merge";
 import { type Carried, describe, readSignals } from "@kixel-ai/quest-github/signals";
-import { baseRemote, type CandidateCheck, type Entry, isHeld, type LandMethod, type Plan, readPull } from "./land";
+import {
+	baseRemote,
+	type CandidateCheck,
+	type Entry,
+	isHeld,
+	type LandMethod,
+	type Plan,
+	pickBlockers,
+	readPull,
+} from "./land";
 import { Alerts, alertTarget, BODY, type JobExcerpt, type QueueAlertCheck } from "./land-alerts";
 import { jobLog, redactTokens } from "./land-checks";
 import {
@@ -223,6 +232,9 @@ const OPEN = `query($owner: String!, $name: String!, $base: String!, $qualified:
 				labels(first: 100) { nodes { name } }
 				mergeQueueEntry { id state enqueuedAt }
 				autoMergeRequest { enabledAt commitBody }
+				commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts {
+					totalCount checkRunCountsByState { state count } statusContextCountsByState { state count }
+				} } } } }
 				removals: timelineItems(since: $since, first: 20, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) { ${REMOVALS} }
 			}
 		}
@@ -384,14 +396,16 @@ async function enqueueArmed(
 	return output;
 }
 
-/** Whether `pull`'s description holds an unsettled `AFK (unsure)` decision, which waits on /quest-back. */
-const unsettledAfk = (pull: ObjectValue): boolean => typeof pull.body === "string" && afkUnsure(pull.body) > 0;
+/** Whether a pick of `pull` ends for `signals` on its head, or for an unsettled `AFK (unsure)` decision that waits on /quest-back. */
+const pickEnds = (pull: ObjectValue, signals: Signal[]): boolean =>
+	pickBlockers(pull, { signals }).some(({ code }) => code === "signal" || code === "afk_unsure");
 
 /** Cached clean signal check for one deep queued PR in GitHub's merge queue. */
 interface CleanSignalEntry {
 	head: string;
 	updatedAt: string;
 	carried: string;
+	checks: string;
 	rules: string;
 	checkedAt: number;
 }
@@ -409,9 +423,12 @@ function rulesDigest(rules: ObjectValue[]): string {
 const carriedKey = (carried: Carried | undefined) =>
 	carried ? JSON.stringify({ picked: carried.picked, heads: carried.heads }) : "";
 
+/** The head's check counts by state, which change when a check arrives, as `updatedAt` does not. */
+const checksKey = (pull: ObjectValue) => JSON.stringify(pull.commits);
+
 /**
  * Read signals for picked PRs in GitHub's merge queue, reusing clean cached results only for deep `QUEUED` PRs where
- * `cacheable(pull)` holds and the PR's head, `updatedAt`, carried heads, and base rules are unchanged within
+ * `cacheable(pull)` holds and the PR's head, `updatedAt`, checks, carried heads, and base rules are unchanged within
  * {@link SIGNAL_CACHE_TTL}. Active/front PRs always bypass the cache and clear any stale entry.
  */
 async function readCachedSignals(
@@ -439,6 +456,7 @@ async function readCachedSignals(
 			entry.head === head &&
 			entry.updatedAt === updatedAt &&
 			entry.carried === carriedKey(carried.get(number)) &&
+			entry.checks === checksKey(pull) &&
 			entry.rules === rules &&
 			now - entry.checkedAt >= 0 &&
 			now - entry.checkedAt < SIGNAL_CACHE_TTL
@@ -480,6 +498,7 @@ async function readCachedSignals(
 				head,
 				updatedAt,
 				carried: carriedKey(carried.get(number)),
+				checks: checksKey(pull),
 				rules,
 				checkedAt: now,
 			});
@@ -566,11 +585,11 @@ async function dequeueSignaled(
 		const head = string(pull.headRefOid);
 		const found = read.get(number);
 		const signals = found !== undefined && found.head === head ? found.signals : [];
-		if (signals.length === 0 && !unsettledAfk(pull)) continue;
+		if (!pickEnds(pull, signals)) continue;
 		const now = await readPull(github, string(pull.id));
 		if (now.state !== "OPEN" || string(now.baseRefName) !== base || string(now.headRefOid) !== head) continue;
 		// A description settled since the list was read no longer holds it.
-		if (signals.length === 0 && !unsettledAfk(now)) continue;
+		if (!pickEnds(now, signals)) continue;
 		const pick = pickedAt(now);
 		if (pick === null) continue;
 		const why =

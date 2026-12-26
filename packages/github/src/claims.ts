@@ -1,16 +1,10 @@
 // Who holds a quest on GitHub: its claim branch upstream or in the head fork, unless that branch is a
 // merged PR's head, or the earliest open PR from a branch of that name, else from its retirement branch, in either.
-import {
-	type Claim,
-	type ClaimSource,
-	type ClaimSources,
-	type Holdings,
-	handedBack,
-	landed,
-	type OpenPull,
-	type Repository,
-	retireBranch,
-} from "@kixel-ai/quest-core";
+
+import { landed } from "@kixel-ai/quest-core/claim";
+import { retireBranch } from "@kixel-ai/quest-core/doc";
+import type { Claim, ClaimSource, ClaimSources, Holdings, OpenPull, Repository } from "@kixel-ai/quest-core/forge";
+import { handedBack } from "@kixel-ai/quest-core/pr-body";
 import { array, type GitHubReader, METADATA_TTL, type ObjectValue, object, repositoryPath, string } from "./client";
 import { QUEUE_CHECK } from "./land";
 import { login } from "./online-review";
@@ -63,7 +57,8 @@ async function authored(
 	return rows;
 }
 
-async function* pages(read: (after: string | null) => Promise<unknown>) {
+/** Every node of a paginated GraphQL connection `read` reads from a cursor. */
+export async function* pages(read: (after: string | null) => Promise<unknown>) {
 	let after: string | null = null;
 	for (;;) {
 		const page = object(await read(after));

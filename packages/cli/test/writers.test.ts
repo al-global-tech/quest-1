@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
-import type { PrStateResponse, PullProgress, PullWriterState } from "@kixel-ai/quest-core";
+import type { PrStateResponse, PullProgress, PullWriterState } from "@kixel-ai/quest-protocol/pr-state";
 
-import { iterateEntry, pullWriters, readPullWriters } from "../src/pr/writers";
-import { postedLevel } from "../src/review/size";
+import { iterateEntry, iterateWriters, pullWriters, readPullWriters } from "../src/pr/writers";
+import { WRITERS } from "../src/review/models";
+import { postedFloor } from "../src/review/size";
 import { reviewedPull } from "../src/telemetry/pr-state";
 import { Tree } from "./fixture";
 
@@ -42,9 +43,14 @@ test("an iterate returns to the size ladder for ended or absent arms", () => {
 		"m-opus-astra",
 		"l-opus-astra",
 		"xl-opus-astra",
+		"s-opus-effort-down",
+		"m-opus-effort-down",
+		"l-opus-effort-down",
+		"xl-opus-effort-down",
 	])
 		for (const arm of ["A", "B"] as const) {
 			expect(() => iterateEntry({ arm, cohort })).toThrow(`cohort ${cohort} has ended`);
+			expect(iterateWriters("XS", { arm, cohort })).toEqual({ arm: null, cohort: null, models: WRITERS.XS });
 		}
 	expect(() => iterateEntry({ arm: null, cohort: null })).toThrow("ran no writer A/B arm");
 });
@@ -59,7 +65,7 @@ const answer: PrStateResponse = {
 	progress: [{ attempts: [attempt("S"), attempt("L"), attempt(null)], skipped: false }],
 };
 
-test("a review reads its PR's highest level with the ingest token alone", async () => {
+test("a review reads its PR's highest level and seats with the ingest token alone", async () => {
 	const requests: [string, string | null, unknown][] = [];
 	const progress = await reviewedPull(pull, {
 		env,
@@ -71,9 +77,12 @@ test("a review reads its PR's highest level with the ingest token alone", async 
 			throw new Error(line);
 		},
 	});
-	expect(postedLevel(progress)).toBe("L");
+	expect(postedFloor(progress)).toEqual({ level: "L", twoSeats: false });
 	expect(requests).toEqual([[endpoint, "Bearer ingest", { pulls: [pull] }]]);
-	expect(postedLevel(null)).toBeNull();
+	const seat = (name: "pick" | "second") => ({ id: "codex:s:1", seat: name, score: 9, open: false, findings: [] });
+	const both = { ...attempt("S"), seats: [seat("pick"), seat("second")] };
+	expect(postedFloor({ attempts: [both, attempt("L")], skipped: false })).toEqual({ level: "L", twoSeats: true });
+	expect(postedFloor(null)).toEqual({ level: null, twoSeats: false });
 });
 
 /** What a review reads when the server answers with `respond`, and what it warned of. */
@@ -102,7 +111,7 @@ test("a review goes on without an unavailable answer, always saying so", async (
 		const { state, warnings, fetch } = await reading(respond);
 		expect(state).toBeNull();
 		expect(warnings).toEqual([expect.stringContaining(`${endpoint} ${reason}`)]);
-		expect(warnings[0]).toContain("Remote review levels may be missing");
+		expect(warnings[0]).toContain("Remote review levels and open findings may be missing");
 		await expect(readPullWriters(pull, { env, fetch })).rejects.toThrow(reason);
 	}
 	// A query token alone reads nothing.

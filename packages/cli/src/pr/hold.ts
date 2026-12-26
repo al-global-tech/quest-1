@@ -3,25 +3,26 @@
 // that added the label is its hold token, since sessions often share an account.
 // `quest merge` takes no label: the pinned auto-merge or merge-queue entry it creates is the queue signal.
 
+import { refused as causedByRefused } from "@kixel-ai/quest-core/caused";
+import { type Hold, type LandingReceipt, type Method, type PullRequest, Refusal } from "@kixel-ai/quest-core/forge";
 import {
 	ACTIVE_LABEL,
 	AWAITING_PICK_LABEL,
-	afkUnsure,
-	refused as causedByRefused,
 	type EndedHold,
-	formatFinding,
-	type Hold,
 	type HoldEnds,
-	handedBack,
 	heldToken,
-	issueReferences,
-	type LandingReceipt,
 	latestHold,
-	type Method,
-	type PullRequest,
-	Refusal,
-	withoutHandBack,
-} from "@kixel-ai/quest-core";
+} from "@kixel-ai/quest-core/hold";
+import { issueReferences } from "@kixel-ai/quest-core/issues";
+import { afkUnsure, handedBack, withoutHandBack } from "@kixel-ai/quest-core/pr-body";
+import {
+	evaluatePr,
+	type LandFacts,
+	type PrBlocker,
+	QUEUE_CHECK,
+	REVIEW_CONTEXT,
+} from "@kixel-ai/quest-core/pr-policy";
+import { formatFinding } from "@kixel-ai/quest-core/rules";
 import {
 	currentChecks,
 	GitHub,
@@ -34,6 +35,7 @@ import {
 	string,
 	WRITE,
 } from "@kixel-ai/quest-github/client";
+import { fileChange, headFiles } from "@kixel-ai/quest-github/files";
 import {
 	ago,
 	type LabelEvent,
@@ -43,15 +45,16 @@ import {
 	type Snapshot,
 	starterHeld,
 } from "@kixel-ai/quest-github/hold";
-import { LAND_CHECK, QUEUE_CHECK } from "@kixel-ai/quest-github/land";
+import { LAND_CHECK } from "@kixel-ai/quest-github/land";
 import { cleanAutoMergeRefusal, immediateMerge, queueHead } from "@kixel-ai/quest-github/merge";
-import { contributorClearance, REVIEW_CONTEXT, unreviewedProtected } from "@kixel-ai/quest-github/review-trust";
+import { contributorClearance, reviewDecisions, unreviewedProtected } from "@kixel-ai/quest-github/review-trust";
 import { describe, readSignals } from "@kixel-ai/quest-github/signals";
 import { classifyCheck } from "@kixel-ai/quest-github/status";
 import { patchBody } from "./body";
 import { ALLOWS, contexts, enqueue, METHOD_NAMES } from "./land";
 import type { LandingCheck, LandingHead } from "./landed";
 import { retire } from "./retire";
+import { PARKING, readRoutine } from "./routine";
 
 /** How {@link take} takes a PR it holds no token for. */
 export interface TakeOptions {
@@ -77,6 +80,8 @@ export async function take(
 	open(snapshot);
 	if (token !== null) {
 		const hold = keep(snapshot, token, deps.now());
+		if (!interruptQueue) await untested(labels.github, pr, snapshot, " <token>");
+		await disarm(labels.github, snapshot, deps.warn);
 		taken?.(snapshot);
 		return hold;
 	}
@@ -104,6 +109,7 @@ export async function take(
 		return null;
 	}
 
+	await disarm(labels.github, snapshot, deps.warn);
 	// An event read before labeling belongs to an earlier hold, so it never names this one.
 	const before = new Set(snapshot.events.map(({ id }) => id));
 	const added = (events: LabelEvent[]) =>
@@ -126,6 +132,16 @@ export async function take(
 	return { label: ACTIVE_LABEL, token: ours.id };
 }
 
+/** Turn auto-merge off, so a push made while working on the PR never lands before its review. */
+export async function disarm(github: GitHub, snapshot: Snapshot, warn: (message: string) => void): Promise<void> {
+	if (!snapshot.autoMerge) return;
+	await github.graphql(
+		"mutation($id: ID!) { disablePullRequestAutoMerge(input: { pullRequestId: $id }) { clientMutationId } }",
+		{ id: snapshot.id },
+	);
+	warn(`${snapshot.url}: turned auto-merge off, so nothing lands while you work on it`);
+}
+
 /** Merge queue entry states in which GitHub is building or merging the PR, which removing it would throw away. */
 const TESTING = ["AWAITING_CHECKS", "MERGEABLE", "LOCKED"];
 
@@ -133,7 +149,7 @@ const TESTING = ["AWAITING_CHECKS", "MERGEABLE", "LOCKED"];
  * Refuse a PR its queue is testing, whether the base's merge queue or `quest land`'s, since the push or disabled
  * auto-merge that follows a hold cancels the build. One whose head already failed a check needs the fix instead.
  */
-async function untested(github: GitHub, pr: PullRequest, snapshot: Snapshot): Promise<void> {
+export async function untested(github: GitHub, pr: PullRequest, snapshot: Snapshot, token = ""): Promise<void> {
 	const { url, head, queueState, autoMerge } = snapshot;
 	const native = queueState !== null && TESTING.includes(queueState);
 	if (!native && !autoMerge) return;
@@ -144,8 +160,8 @@ async function untested(github: GitHub, pr: PullRequest, snapshot: Snapshot): Pr
 	if (checks.some((check) => !own(check) && classifyCheck(check).outcome === "failing")) return;
 	throw new Refusal(
 		`${url} head ${head} is testing in ${native ? `the merge queue (${queueState})` : "quest land's queue"}, and working on it now would cancel that build; ` +
-			`leave auto-merge on, push nothing, and run quest wait land ${url}, then quest iterate ${url} if the queue drops it. ` +
-			`Only when the user explicitly asks to cancel the build, run quest iterate ${url} --interrupt-queue`,
+			`leave auto-merge on, push nothing, and run quest wait --land ${url}, then quest iterate ${url} if the queue drops it. ` +
+			`Only when the user explicitly asks to cancel the build, run quest iterate ${url}${token} --interrupt-queue`,
 	);
 }
 
@@ -301,8 +317,13 @@ export interface LandRequest {
 	method?: Method;
 	/** Merge at once on an ungated base with auto-merge disabled. */
 	direct?: boolean;
-	/** No person picked it, so refuse a PR that carries {@link AWAITING_PICK_LABEL}; a person's pick removes that label. */
-	unpicked?: boolean;
+	/**
+	 * No person picked it, so refuse a PR that carries {@link AWAITING_PICK_LABEL}, which a person's pick removes, or
+	 * whose review flagged decisions the maintainer has not settled.
+	 */
+	auto?: boolean;
+	/** The folder the quest tree sits in, such as `app/`, by which `auto` tells a parked quest; the top level by default. */
+	prefix?: string;
 	check: LandingCheck;
 	picked?(repositoryId: number, repository: string, head: string): void;
 }
@@ -320,21 +341,22 @@ export interface LandRequest {
  * PR to merge ({@link retire}).
  */
 export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDependencies): Promise<LandingReceipt> {
-	const { sha, method: named, direct = false, unpicked = false } = request;
+	const { sha, method: named, direct = false, auto = false, prefix = "" } = request;
 	const labels = new Labels(pr, deps);
-	const current = (snapshot: Snapshot) => {
-		headAt(snapshot, sha);
-		if (unpicked && snapshot.awaitingPick)
-			throw new Refusal(
-				`${snapshot.url} is labeled ${AWAITING_PICK_LABEL} since quest ready dropped its ## Waiting section, so a person picks it with quest merge, without --auto, or removes the label`,
-			);
+	let facts: Partial<LandFacts> = { picked: sha };
+	/** Refuse what the policy blocks on `snapshot`, given every fact read so far and `read` now. */
+	const permit = (snapshot: Snapshot, read: Partial<LandFacts> = {}) => {
+		facts = { ...facts, ...read };
+		const seen = { ...landFacts(snapshot), ...facts };
+		const [blocker] = evaluatePr(seen, auto ? "auto_land" : "manual_land").blockers;
+		if (blocker !== undefined) throw refusal(snapshot, seen, blocker, deps.now());
+	};
+	const unsignaled = async (snapshot: Snapshot) => {
+		const read = (await readSignals(labels.github, pr, [pr.number])).get(pr.number)!;
+		permit({ ...snapshot, head: read.head }, { signals: read.signals });
 	};
 	const snapshot = await labels.read();
-	open(snapshot);
-	current(snapshot);
-	unheld(snapshot, undefined, deps.now());
-	validCausedBy(snapshot);
-	settledAfk(snapshot);
+	permit(snapshot);
 	const head = { ...landingHead(pr, snapshot, deps.token), sha };
 	const sameClosingInput = (fresh: Snapshot) => {
 		if (changedClosures(head, fresh) || (head.closing.size > 0 && fresh.baseSha !== snapshot.baseSha)) {
@@ -348,9 +370,7 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 	// The policy below is decided for the base read above; reread before landing, since a retarget decides nothing.
 	const unchanged = async () => {
 		const fresh = await labels.read();
-		open(fresh);
-		current(fresh);
-		unheld(fresh, undefined, deps.now());
+		permit(fresh);
 		if (fresh.base !== snapshot.base) {
 			throw new Refusal(`${snapshot.url} was retargeted from ${snapshot.base} to ${fresh.base}; land it again`);
 		}
@@ -358,30 +378,36 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 			throw new Refusal(`${snapshot.url} merge queue settings changed on ${fresh.base}; land it again`);
 		}
 		sameClosingInput(fresh);
-		validCausedBy(fresh);
-		settledAfk(fresh);
 		if (cleared !== undefined && fresh.body !== cleared)
 			throw new Refusal(
 				`${snapshot.url}'s PR body changed since its security pass was checked; run quest review on it, then land it again`,
 			);
 		return fresh;
 	};
-	await passing(labels.github, pr, snapshot.url, sha);
-	await unsignaled(labels.github, pr, snapshot.url, sha);
+	permit(snapshot, { checks: { failing: await failedChecks(labels.github, pr, sha), pending: [] } });
+	await unsignaled(snapshot);
 	const target = { ...pr, base: snapshot.base, baseSha: snapshot.baseSha };
-	const unreviewed = await unreviewedProtected(labels.github, target, sha);
-	if (unreviewed !== null)
-		throw new Refusal(`${snapshot.url} head ${unreviewed}; run quest review on it, then land it again`);
+	permit(snapshot, { unreviewed: await unreviewedProtected(labels.github, target, sha) });
 	// A contributor's head lands only once a security pass read it and the PR body as GitHub holds it now.
 	const clearance = await contributorClearance(labels.github, target, sha);
+	permit(snapshot, { trusted: clearance.trusted, uncleared: clearance.trusted ? null : clearance.uncleared });
 	if (!clearance.trusted) {
-		if (clearance.uncleared !== null)
-			throw new Refusal(`${snapshot.url} head ${clearance.uncleared}; run quest review on it, then land it again`);
 		cleared = clearance.body;
 		if (snapshot.body !== cleared)
 			throw new Refusal(
 				`${snapshot.url}'s PR body changed while landing was checked; run quest review on it, then land it again`,
 			);
+	}
+	if (auto) {
+		const decisions = await reviewDecisions(labels.github, target, sha);
+		let routine: LandFacts["routine"] = null;
+		if (decisions === "pending" && PARKING.test(snapshot.branch)) {
+			const pull = object(await (await labels.github.request(`${repositoryPath(pr)}/pulls/${pr.number}`)).json());
+			const files = (await headFiles(labels.github, pr, snapshot.base, sha)) ?? [];
+			const changes = files.map((file) => ({ path: string(file.filename), change: fileChange(file.status) }));
+			routine = await readRoutine(labels.github, pr, pull, changes, prefix);
+		}
+		permit(snapshot, { decisions, routine });
 	}
 	const findings = await request.check(head);
 	if (findings.length > 0)
@@ -404,7 +430,7 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 	const gated = needs.checks.some((check) => check.name === LAND_CHECK);
 	const readyToLand = async () => {
 		const fresh = await unchanged();
-		await unsignaled(labels.github, pr, snapshot.url, sha);
+		await unsignaled(fresh);
 		if (!gated && !fresh.queue && fresh.unapproved && repository.allow_auto_merge !== true)
 			throw new Refusal(
 				`${snapshot.url} lacks the approval its base requires, which a merge now would bypass; land it once it is approved`,
@@ -481,8 +507,7 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 		if (!cleanAutoMergeRefusal(error instanceof Error ? error.message : null)) throw error;
 		// GitHub may finish computing UNKNOWN while it handles auto-merge. Reread once, without polling.
 		const fresh = await labels.read();
-		current(fresh);
-		unheld(fresh, undefined, deps.now());
+		if (fresh.state === "OPEN") permit(fresh);
 		if (
 			fresh.state !== "OPEN" ||
 			fresh.draft ||
@@ -493,47 +518,79 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 		)
 			throw error;
 		sameClosingInput(fresh);
-		validCausedBy(fresh);
-		settledAfk(fresh);
 		if (cleared !== undefined && fresh.body !== cleared) throw error;
-		await unsignaled(labels.github, pr, snapshot.url, sha);
+		await unsignaled(fresh);
 		return picked(await submit("merge"));
 	}
 }
 
-/**
- * Refuse a head on which any current check failed, required or not, naming each: landing it
- * would spend a queue build on a known failure. Pending and absent checks do not block, nor does the
- * own queue's informational check, which reports how a past pick ended rather than the head.
- */
-async function passing(github: GitHub, pr: PullRequest, url: string, sha: string): Promise<void> {
-	const failed = (await currentChecks(github, pr, sha, await contexts(github, pr, sha))).checks
-		.filter((context) => context.name !== QUEUE_CHECK)
-		.map((context) => ({ ...classifyCheck(context), context }))
-		.filter(({ outcome }) => outcome === "failing");
-	const failing = failed.map(({ check }) => (check.url === null ? check.name : `${check.name} (${check.url})`));
-	// A commit status cannot be rerun: a failing review needs another round or the maintainer's acceptance.
-	const reviewed = failed.some(({ check }) => check.name === REVIEW_CONTEXT)
-		? "; a failing quest review needs another quest review round or the user's QUEST_USER_ASKED=1 quest review --accept"
-		: "";
-	if (failing.length > 0)
-		throw new Refusal(
-			`${url} head ${sha} failed ${failing.length === 1 ? "a check" : "checks"}: ${failing.sort().join(", ")}; fix the PR or rerun the check, then land it again${reviewed}`,
-		);
+/** The current checks that failed on `sha`, required or not: landing it would spend a queue build on a known failure. */
+async function failedChecks(github: GitHub, pr: PullRequest, sha: string): Promise<LandFacts["checks"]["failing"]> {
+	return (await currentChecks(github, pr, sha, await contexts(github, pr, sha))).checks
+		.map(classifyCheck)
+		.filter(({ outcome }) => outcome === "failing")
+		.map(({ check }) => check);
 }
 
-/**
- * Refuse a head that an unanswered finding from an online reviewer the base requires, or a newer maintainer decision,
- * holds, naming each: the review a pick relied on predates them, so landing would skip them.
- */
-async function unsignaled(github: GitHub, pr: PullRequest, url: string, sha: string): Promise<void> {
-	const read = (await readSignals(github, pr, [pr.number])).get(pr.number)!;
-	if (read.head.toLowerCase() !== sha.toLowerCase())
-		throw new Refusal(`${url} head moved to ${read.head}; check the new head before landing it`);
-	if (read.signals.length > 0)
-		throw new Refusal(
-			`${url} head ${sha} is held by ${describe(read.signals)}; push a fix, or answer each: reply in a finding's thread, or link its review or the decision in a comment that answers it; then land it again`,
-		);
+/** What `snapshot` alone says of landing its PR. */
+const landFacts = (snapshot: Snapshot) => ({
+	state: snapshot.state.toLowerCase() as LandFacts["state"],
+	head: snapshot.head,
+	holds: snapshot.labels.map((label) => ({ label })),
+	starterHold: starterHeld(snapshot) ? {} : null,
+	awaitingPick: snapshot.awaitingPick,
+	body: snapshot.body,
+	afkUnsure: afkUnsure(snapshot.body),
+});
+
+/** What to do about `blocker`, the first the policy found on `snapshot` given `facts`. */
+function refusal(snapshot: Snapshot, facts: Partial<LandFacts>, { code, detail }: PrBlocker, now: number): Refusal {
+	const { url } = snapshot;
+	const head = `${url} head ${snapshot.head}`;
+	switch (code) {
+		case "not_open":
+			return closed(snapshot);
+		case "head_moved":
+			return moved(snapshot);
+		case "held":
+			return detail === null ? starter(snapshot) : new Refusal(holder(snapshot, detail, now));
+		case "caused_by":
+			return miscaused(snapshot, detail!);
+		case "awaiting_pick":
+			return new Refusal(
+				`${url} is labeled ${AWAITING_PICK_LABEL} since quest ready dropped its ## Waiting section, so a person picks it with quest merge, without --auto, or removes the label`,
+			);
+		case "afk_unsure":
+			return new Refusal(
+				`${url} has ${detail} unsettled AFK (unsure) ${detail === "1" ? "decision" : "decisions"}; settle each \`AFK (unsure):\` decision in \`## Decisions\` with /quest-back first, then land it again`,
+			);
+		case "failed_checks": {
+			const failed = facts.checks!.failing.filter(({ name }) => name !== QUEUE_CHECK);
+			const names = failed.map((check) => (check.url === null ? check.name : `${check.name} (${check.url})`));
+			// A commit status cannot be rerun: a failing review needs another round or the maintainer's acceptance.
+			const reviewed = failed.some(({ name }) => name === REVIEW_CONTEXT)
+				? "; a failing quest review needs another quest review round or the user's QUEST_USER_ASKED=1 quest review --accept"
+				: "";
+			return new Refusal(
+				`${head} failed ${names.length === 1 ? "a check" : "checks"}: ${names.sort().join(", ")}; fix the PR or rerun the check, then land it again${reviewed}`,
+			);
+		}
+		case "signal":
+			return new Refusal(
+				`${head} is held by ${describe(facts.signals!)}; push a fix, or answer each: reply in a finding's thread, or link its review or the decision in a comment that answers it; then land it again`,
+			);
+		case "unreviewed":
+		case "security_pass":
+			return new Refusal(`${url} head ${detail}; run quest review on it, then land it again`);
+		case "decisions_pending":
+			return new Refusal(
+				facts.trusted
+					? `${url}'s review flagged decisions the maintainer has not settled: list each in \`## Review\` with /quest-review and record its answer as a \`Maintainer:\` entry in \`## Decisions\`, then land it again; a person may pick it as is with quest merge, without --auto`
+					: `${url}'s review flagged decisions, and its author cannot push, so nothing in its body settles them; a person picks it with quest merge, without --auto`,
+			);
+		default:
+			return new Refusal(`${url} is blocked by ${code}${detail === null ? "" : `: ${detail}`}`);
+	}
 }
 
 /** GraphQL error types that fault the token or the request, not the PR GitHub would enqueue. */
@@ -602,7 +659,7 @@ export async function release(pr: PullRequest, token: string, deps: GitHubDepend
 }
 
 /** Keep the active hold only while the token still names it and no other session holds the PR. */
-function keep(snapshot: Snapshot, token: string, now: number): Hold {
+export function keep(snapshot: Snapshot, token: string, now: number): Hold {
 	const mine = held(snapshot, token);
 	unheld(snapshot, mine, now);
 	if (mine !== ACTIVE_LABEL) {
@@ -614,47 +671,45 @@ function keep(snapshot: Snapshot, token: string, now: number): Hold {
 /** Refuse once the head is no longer `sha`, the head being landed. */
 function headAt(snapshot: Snapshot, sha: string): void {
 	if (snapshot.head.toLowerCase() !== sha.toLowerCase()) {
-		throw new Refusal(`${snapshot.url} head moved to ${snapshot.head}; check the new head before landing it`);
+		throw moved(snapshot);
 	}
 }
 
+const moved = ({ url, head }: Snapshot) =>
+	new Refusal(`${url} head moved to ${head}; check the new head before landing it`);
+
 function open(snapshot: Snapshot): void {
-	if (snapshot.state !== "OPEN") {
-		throw new Refusal(`${snapshot.url} is ${snapshot.state.toLowerCase()}; a push now would bring its branch back`);
-	}
+	if (snapshot.state !== "OPEN") throw closed(snapshot);
 }
+
+const closed = ({ url, state }: Snapshot) =>
+	new Refusal(`${url} is ${state.toLowerCase()}; a push now would bring its branch back`);
 
 /** Refuse a PR whose `## Caused by` names a culprit in a form the records cannot read, giving the form to write. */
 function validCausedBy(snapshot: Snapshot): void {
 	const problem = causedByRefused(snapshot.body);
-	if (problem !== null)
-		throw new Refusal(
-			`${snapshot.url}: ${problem}. Write each culprit as "- [owner/repo#N](https://github.com/owner/repo/pull/N) - what it got wrong (found by check; severity medium)" with quest pr edit, then rerun this command`,
-		);
+	if (problem !== null) throw miscaused(snapshot, problem);
 }
 
-/** Refuse a PR whose `## Decisions` still holds an `AFK (unsure):` item, which waits on the maintainer. */
-function settledAfk(snapshot: Snapshot): void {
-	const count = afkUnsure(snapshot.body);
-	if (count > 0)
-		throw new Refusal(
-			`${snapshot.url} has ${count} unsettled AFK (unsure) ${count === 1 ? "decision" : "decisions"}; settle each \`AFK (unsure):\` decision in \`## Decisions\` with /quest-back first, then land it again`,
-		);
-}
+const miscaused = ({ url }: Snapshot, problem: string) =>
+	new Refusal(
+		`${url}: ${problem}. Write each culprit as "- [owner/repo#N](https://github.com/owner/repo/pull/N) - what it got wrong (found by check; severity medium)" with quest pr edit, then rerun this command`,
+	);
 
 /**
  * Refuse while another session holds the PR: a hold label other than `mine`,
  * or, when this session holds none and is not taking over, a draft its starter still holds.
  */
-function unheld(snapshot: Snapshot, mine: string | undefined, now: number, takeover = false): void {
+export function unheld(snapshot: Snapshot, mine: string | undefined, now: number, takeover = false): void {
 	const other = snapshot.labels.find((name) => name !== mine);
 	if (other !== undefined) throw new Refusal(holder(snapshot, other, now));
-	if (mine === undefined && !takeover && starterHeld(snapshot)) {
-		throw new Refusal(
-			`${snapshot.url} is a draft its starter still holds: its body has no ## Waiting section, so taking it over is the user's choice. If its session ended, run quest iterate ${snapshot.url} --takeover-ended; once the user approves or your own delegate finished, run quest iterate ${snapshot.url} --takeover`,
-		);
-	}
+	if (mine === undefined && !takeover && starterHeld(snapshot)) throw starter(snapshot);
 }
+
+const starter = ({ url }: Snapshot) =>
+	new Refusal(
+		`${url} is a draft its starter still holds: its body has no ## Waiting section, so taking it over is the user's choice. If its session ended, run quest iterate ${url} --takeover-ended; once the user approves or your own delegate finished, run quest iterate ${url} --takeover`,
+	);
 
 /** The label `token` holds on the PR, or a refusal when it holds none. */
 function held(snapshot: Snapshot, token: string): string {

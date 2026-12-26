@@ -2,8 +2,8 @@
 // online reviewer the base requires, and a maintainer decision recorded in a comment after the head was committed that
 // nothing has answered. An optional reviewer's findings, such as CodeRabbit's on a base that requires none of its
 // checks, are suggestions and hold nothing.
-import type { Repository, Signal } from "@kixel-ai/quest-core";
-import { array, type GitHubReader, type ObjectValue, object, string } from "./client";
+import type { Repository, Signal } from "@kixel-ai/quest-core/forge";
+import { array, type GitHubReader, type ObjectValue, object, type Requirements, requirements, string } from "./client";
 import { type Activity, bodyFindings, isBot, login, readActivity, reviewerOf } from "./online-review";
 import { permission } from "./permission";
 
@@ -163,9 +163,10 @@ interface Account {
  * How {@link canPush} handles an unreadable collaborator lookup (such as HTTP 403 from a token without push access):
  * `"throw"` (the default, used by landing gates) always throws; `"contributor"` fails closed to false for associations
  * other than MEMBER and COLLABORATOR so read-only contributor commands keep working, while still throwing for MEMBER
- * and COLLABORATOR.
+ * and COLLABORATOR; `"unverified"` fails closed to false for every association, for labels that claim only verified
+ * access.
  */
-type UnreadableAccess = "throw" | "contributor";
+type UnreadableAccess = "throw" | "contributor" | "unverified";
 
 /**
  * Whether `account` can push to `repository`. Bots and deleted (`ghost`) accounts never can; an author association of
@@ -185,6 +186,7 @@ export async function canPush(
 	if (account.association === "OWNER") return true;
 	const result = await permission(client, repository, account.login);
 	if ("unreadable" in result) {
+		if (unreadable === "unverified") return false;
 		if (unreadable === "contributor" && account.association !== "MEMBER" && account.association !== "COLLABORATOR")
 			return false;
 		throw new Error(`cannot read the permission of ${account.login}: ${result.unreadable}`);
@@ -251,11 +253,13 @@ export async function writersOf(
 			}
 		}
 	}
-	for (const { names, association } of byLogin.values()) {
-		const canonical = names.values().next().value!;
-		if (await canPush(client, repository, { login: canonical, bot: false, association }, unreadable))
-			for (const name of names) writers.add(name);
-	}
+	await Promise.all(
+		[...byLogin.values()].map(async ({ names, association }) => {
+			const canonical = names.values().next().value!;
+			if (await canPush(client, repository, { login: canonical, bot: false, association }, unreadable))
+				for (const name of names) writers.add(name);
+		}),
+	);
 	return writers;
 }
 
@@ -326,6 +330,32 @@ export async function requiredPosters(
 	}
 }
 
+/** The GitHub Actions app's ID, which posts every required workflow's checks. */
+const ACTIONS_APP = 15368;
+
+/**
+ * Which of `posters`, bot logins such as `rabbit[bot]`, are apps whose checks `needs` names, so the base requires them
+ * even before {@link requiredPosters} sees one of their checks on the head. A requirement that takes a check from any
+ * app names no poster, and neither does a private app the token cannot read.
+ */
+export async function requiredApps(
+	client: GitHubReader,
+	needs: Pick<Requirements, "checks" | "workflows">,
+	posters: Iterable<string>,
+): Promise<Set<string>> {
+	// An Actions job's review comes from a run already reporting, and one that only builds the queue never reports here.
+	const apps = new Set(needs.checks.flatMap(({ app }) => (app === null || app === ACTIONS_APP ? [] : [app])));
+	if (needs.workflows.length > 0) apps.add(ACTIONS_APP);
+	const required = new Set<string>();
+	if (apps.size === 0) return required;
+	for (const poster of new Set(posters)) {
+		const slug = poster.replace(/\[bot\]$/, "");
+		const response = await client.request(`/apps/${encodeURIComponent(slug)}`, { allow: [403, 404] });
+		if (response.ok && apps.has(Number(object(await response.json()).id))) required.add(poster);
+	}
+	return required;
+}
+
 /** Read {@link requiredPosters} for many `(number, commit)` pairs in batches, paging any commit past 100 contexts. */
 async function readRequiredPosters(
 	client: GitHubReader,
@@ -362,13 +392,6 @@ async function readRequiredPosters(
 }
 
 /**
- * The signals on each PR's current head, by number, with the head they were read for, and those `carried` carries.
- * A finding holds only when the bot account that posted it also posts a check the base requires on the commit it
- * reviewed, which a carried head keeps after a push; an optional reviewer's, and one posted under a person's account,
- * are left out.
- */
-
-/**
  * Conversation comments, review bodies, and inline review comments on `pull` posted by verified non-bot accounts in
  * `writers`, sorted chronologically (oldest first) before any prompt truncation.
  */
@@ -397,6 +420,12 @@ export function verifiedWriterComments(
 	return found.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 }
 
+/**
+ * The signals on each PR's current head, by number, with the head they were read for, and those `carried` carries.
+ * A finding holds only when the base requires the bot account that posted it: one that posts a required check on the
+ * commit it reviewed, which a carried head keeps after a push, or whose app the base's rules name, as
+ * {@link requiredApps} reads them. An optional reviewer's, and one posted under a person's account, are left out.
+ */
 export async function readSignals(
 	client: GitHubReader,
 	repository: Repository,
@@ -432,14 +461,22 @@ export async function readSignals(
 		}
 	}
 	const required = await readRequiredPosters(client, repository, [...needed.values()]);
+	const bases = new Map<string, Requirements>();
 	for (const [number, { pull, found }] of byPull) {
+		const posts = ({ poster, commit }: Found) =>
+			!!poster && !!commit && required.get(`${number}\0${commit}`)!.has(poster);
+		// Only a finding no required check vouches for yet pays for reading the base's rules.
+		const unvouched = found.flatMap((each) => (each.poster && !posts(each) ? [each.poster] : []));
+		let named = new Set<string>();
+		if (pull.base !== undefined && unvouched.length > 0) {
+			const needs = bases.get(pull.base) ?? (await requirements(client, repository, pull.base));
+			bases.set(pull.base, needs);
+			named = await requiredApps(client, needs, unvouched);
+		}
 		read.set(number, {
 			head: pull.head,
 			signals: found
-				.filter(
-					({ kind, poster, commit }) =>
-						kind !== "finding" || (!!poster && !!commit && required.get(`${number}\0${commit}`)!.has(poster)),
-				)
+				.filter((each) => each.kind !== "finding" || posts(each) || named.has(each.poster ?? ""))
 				.map(({ kind, url, author, text }) => ({ kind, url, author, text })),
 		});
 	}

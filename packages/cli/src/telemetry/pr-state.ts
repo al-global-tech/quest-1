@@ -9,7 +9,7 @@ import {
 	type PullRef,
 	type PullWriterState,
 	parsePrStateResponse,
-} from "@kixel-ai/quest-core";
+} from "@kixel-ai/quest-protocol/pr-state";
 import { INGEST_URL, ingestTarget, requireIngest } from "./tokens";
 
 const TIMEOUT = 30_000;
@@ -92,7 +92,7 @@ export async function reviewedPull(
 	deps: PrStateDependencies & { warn: (line: string) => void },
 ): Promise<PullProgress | null> {
 	const missing = (why: string) => {
-		deps.warn(`${why}. Using local review history only. Remote review levels may be missing.`);
+		deps.warn(`${why}. Using local review history only. Remote review levels and open findings may be missing.`);
 		return null;
 	};
 	if (ingestTarget(deps.env) === null) {

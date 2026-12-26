@@ -3,8 +3,10 @@ import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { UNREFUSED } from "@kixel-ai/quest-cli/pr/hold";
 import { contains, enqueue, type RemoteRead } from "@kixel-ai/quest-cli/pr/land";
-import { treeCheck } from "@kixel-ai/quest-cli/pr/landed";
-import { DANGLING, type LandingReceipt, Refusal, UNSIZED } from "@kixel-ai/quest-core";
+import { PREEXISTING, treeCheck } from "@kixel-ai/quest-cli/pr/landed";
+import { type LandingReceipt, Refusal } from "@kixel-ai/quest-core/forge";
+import { evaluatePr } from "@kixel-ai/quest-core/pr-policy";
+import { DANGLING, UNSIZED } from "@kixel-ai/quest-core/rules";
 import {
 	GitHub,
 	type GitHubDependencies,
@@ -237,7 +239,12 @@ async function repair(
 	await read(root, ["fetch", "--quiet", "--no-tags", baseRemote({ repository }), base.sha, head]);
 	const log = conflict ? "" : readFileSync(removal.log, "utf8");
 	// Unless the base opts out, the merge removes an epic it empties, which `quest check` reports as unsized, link or not.
-	const relink = log.includes(`: ${DANGLING}: /`) || log.includes(`: ${UNSIZED}`);
+	// A finding the base already had failed nothing.
+	const relink = log
+		.split("\n")
+		.some(
+			(line) => !line.includes(PREEXISTING) && (line.includes(`: ${DANGLING}: /`) || line.includes(`: ${UNSIZED}`)),
+		);
 	if ((conflict || relink) && !contains(root, base.sha, head)) {
 		const merged = mergeBase(root, head, base.sha);
 		const edited = "head" in merged && merged.pruned.length + merged.emptied.length + merged.settledDeleted.length > 0;
@@ -554,6 +561,23 @@ export async function advanceRemovals(
 	}
 }
 
+/**
+ * Why `head` of `pr` touches a protected path without a passing review, or null when it may land: a review of its own
+ * covers it, or one of the head it regenerates, by the watcher's records in `state` or a replay in `root`, which holds it.
+ */
+export async function unreviewedHead(
+	github: GitHub,
+	pr: Parameters<typeof unreviewedProtected>[1],
+	head: string,
+	state: string,
+	root: string,
+): Promise<string | null> {
+	const unreviewed = await unreviewedProtected(github, pr, head);
+	if (unreviewed === null) return null;
+	const replayed = generatedBy(state, pr.number, head) ?? regeneratedFrom(root, state, head);
+	return "not" in replayed ? `${unreviewed}; ${replayed.not}` : unreviewedProtected(github, pr, head, replayed);
+}
+
 async function requeue(
 	github: GitHub,
 	entry: Pick<Entry, "number" | "id">,
@@ -581,17 +605,13 @@ async function requeue(
 	).get(number)!;
 	if (held.head !== head) throw new Handback("head moved before it was re-enqueued");
 	const pr = { owner: owner!, repo: repo!, number, base };
-	let unreviewed = held.signals.length > 0 ? null : await unreviewedProtected(github, pr, head);
-	if (unreviewed !== null) {
-		const replayed = generatedBy(state, number, head) ?? regeneratedFrom(root, state, head);
-		unreviewed =
-			"not" in replayed ? `${unreviewed}; ${replayed.not}` : await unreviewedProtected(github, pr, head, replayed);
-	}
+	const unreviewed = held.signals.length > 0 ? null : await unreviewedHead(github, pr, head, state, root);
 	// Even a deterministic merge changes a contributor's head and needs a fresh security pass.
 	const clearance =
 		held.signals.length > 0 || unreviewed !== null ? null : await contributorClearance(github, pr, head);
 	const uncleared = clearance === null || clearance.trusted ? null : clearance.uncleared;
-	if (held.signals.length > 0 || unreviewed !== null || uncleared !== null) {
+	const [blocked] = evaluatePr({ signals: held.signals, unreviewed, uncleared }, "queue_tick").blockers;
+	if (blocked !== undefined) {
 		// A workflow may have queued the head while the checks above ran, so act on the PR as it is now.
 		pull = await readPull(github, id);
 		if (string(pull.headRefOid) !== head) throw new Handback("head moved before it was re-enqueued");
@@ -608,9 +628,8 @@ async function requeue(
 				"mutation($id: ID!) { disablePullRequestAutoMerge(input: { pullRequestId: $id }) { clientMutationId } }",
 				{ id },
 			);
-		if (unreviewed !== null) throw new ReviewRefusal(`its head ${unreviewed}`);
-		if (uncleared !== null) throw new ReviewRefusal(`its head ${uncleared}`);
-		throw new SignalRefusal(`its head is held by ${describe(held.signals)}`);
+		if (blocked.code === "signal") throw new SignalRefusal(`its head is held by ${describe(held.signals)}`);
+		throw new ReviewRefusal(`its head ${blocked.detail}`);
 	}
 	if (!queued(pull, dropped)) {
 		try {

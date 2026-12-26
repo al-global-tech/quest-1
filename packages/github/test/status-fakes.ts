@@ -151,6 +151,10 @@ export function setup(
 		mergeBase?: number;
 		/** Each login's permission on the repository, or the status GitHub refuses it with; by default `maintainer` is an admin. */
 		permissions?: Record<string, string | number>;
+		/** The App each issue comment was posted through, by the comment's ID, as REST gives it. */
+		commentApps?: Record<string, number>;
+		/** The PR author's login, as REST gives it; `maintainer` by default. */
+		author?: string;
 		/** Whether the head only merged the base since a review; by default every commit is an ordinary one. */
 		baseMergeReaches?: GitHubReadDependencies["baseMergeReaches"];
 		/** A real repository answering commit, tree, branch, and comparison requests first. */
@@ -166,6 +170,7 @@ export function setup(
 	const activityPages = [...(options.activity ?? [])];
 	const activityRequests: string[] = [];
 	const permissionRequests: string[] = [];
+	const commentRequests: string[] = [];
 	const deps: GitHubReadDependencies = {
 		readToken: "test-token",
 		quota: "wait",
@@ -179,6 +184,14 @@ export function setup(
 			if (routed) return routed;
 			if (path.pathname === "/repos/example/project/git/ref/heads/main")
 				return Response.json({ object: { sha: MERGE_BASE } });
+			if (path.pathname === "/repos/example/project/pulls/1")
+				return Response.json({
+					body: "Summary.",
+					user: { login: options.author ?? "maintainer", type: "User" },
+					author_association: "NONE",
+					base: { repo: { id: 1 } },
+					head: { repo: { id: 1 } },
+				});
 			if (path.pathname === "/repos/fork/project/activity") {
 				activityRequests.push(`${path.pathname}${path.search}`);
 				const page = activityPages.shift();
@@ -219,6 +232,12 @@ export function setup(
 				const login = decodeURIComponent(collaboratorMatch[1]!);
 				permissionRequests.push(login);
 				return collaboratorPermission((options.permissions ?? { maintainer: "admin" })[login]);
+			}
+			const comment = /^\/repos\/example\/project\/issues\/comments\/(\d+)$/.exec(path.pathname);
+			if (comment) {
+				commentRequests.push(comment[1]!);
+				const id = options.commentApps?.[comment[1]!];
+				return Response.json({ performed_via_github_app: id === undefined ? null : { id } });
 			}
 			if (path.pathname !== "/graphql") {
 				expect(path.pathname).toBe("/repos/example/project/issues/1/events");
@@ -345,7 +364,7 @@ export function setup(
 			return Response.json(body);
 		},
 	};
-	return { deps, queries, texts, holdQueries, eventRequests, activityRequests, permissionRequests };
+	return { deps, queries, texts, holdQueries, eventRequests, activityRequests, permissionRequests, commentRequests };
 }
 
 /**
