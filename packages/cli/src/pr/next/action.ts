@@ -45,6 +45,7 @@ const REASON_CODES = [
 	"loop_budget",
 	"ready_quest",
 	"runaway",
+	"wip_capped",
 ] as const;
 export type ReasonCode = (typeof REASON_CODES)[number];
 

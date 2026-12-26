@@ -3,7 +3,7 @@
 import { type Doc, type HostFacts, questBranch } from "@kixel-ai/quest-core/doc";
 import type { OpenPull, PullFiles, PullRequest, Status } from "@kixel-ai/quest-core/forge";
 import { issueReferences } from "@kixel-ai/quest-core/issues";
-import { autoMergeOptOut, MANIFEST_FILE } from "@kixel-ai/quest-core/manifest";
+import { autoMergeOptOut, MANIFEST_FILE, type WipCaps, wipCaps } from "@kixel-ai/quest-core/manifest";
 import { handedBack } from "@kixel-ai/quest-core/pr-body";
 import { ready } from "@kixel-ai/quest-core/ready";
 import type { CheckedWait, WaitingQuest } from "@kixel-ai/quest-core/unblocked";
@@ -74,6 +74,8 @@ export interface NextFacts {
 	/** The host asking. */
 	host: HostFacts;
 	afk: boolean;
+	/** The default branch's caps on unfinished work, or null to start quests whatever is open. */
+	wip: WipCaps | null;
 	/** Why the session asking should hand its loop to a fresh one, if it should. */
 	rotation: Reason[];
 }
@@ -96,7 +98,7 @@ export async function gather(
 	root: string,
 	up: Upstream,
 	tree: { base: string; branches: Map<string, string>; docs: Doc[] },
-	options: Pick<NextFacts, "afk" | "today" | "now" | "rotation" | "host">,
+	{ wipCap, ...options }: Pick<NextFacts, "afk" | "today" | "now" | "rotation" | "host"> & { wipCap: boolean },
 	deps: ClaimDependencies & PrStateDependencies,
 ): Promise<NextFacts> {
 	if (up.github === null) throw new Error("quest next reads GitHub, and the remote is not on GitHub");
@@ -141,8 +143,7 @@ export async function gather(
 					(rule) => rule.type === "pull_request" && object(rule.parameters).required_review_thread_resolution === true,
 				);
 				const tip = branch === defaultBranch ? base : upstreamTip(root, up.git, branch);
-				const manifest = git(root, ["ls-tree", "--full-tree", "--name-only", tip, MANIFEST_FILE]);
-				const optOut = autoMergeOptOut(manifest === "" ? null : git(root, ["show", `${tip}:${MANIFEST_FILE}`]));
+				const optOut = autoMergeOptOut(manifestAt(root, tip));
 				return [branch, { resolvesThreads, workflows: workflowsAt(root, tip), optOut, parkable, tip }] as const;
 			}),
 		),
@@ -240,6 +241,7 @@ export async function gather(
 		}),
 		waiting: waiting.filter(({ pr }) => pr === null),
 		claims,
+		wip: wipCap ? wipCaps(manifestAt(root, base)) : null,
 		...options,
 	};
 }
@@ -269,6 +271,12 @@ async function stallSince(
 	const answered = Math.max(told, ...set.filter(({ state }) => state === "success").map(({ at }) => at));
 	if (answered === -Infinity) return attemptStall(attempts);
 	return attemptStall(attempts, set.filter(({ state, at }) => state === "failure" && at > answered).length);
+}
+
+/** The text of `quest.toml` at `commit`, or null without one. */
+function manifestAt(root: string, commit: string): string | null {
+	const listed = git(root, ["ls-tree", "--full-tree", "--name-only", commit, MANIFEST_FILE]);
+	return listed === "" ? null : git(root, ["show", `${commit}:${MANIFEST_FILE}`]);
 }
 
 /** The text of each workflow file at `commit`. */
