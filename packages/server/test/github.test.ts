@@ -354,7 +354,11 @@ test.if(process.platform !== "win32")(
 			`#!/bin/sh
 echo "$1" >> "${log}"
 case "$1" in
-	fetch) head -c "$(cat "${dir}/fetched")" /dev/zero > pack ;;
+	fetch)
+		size=$(cat "${dir}/fetched")
+		[ "$size" -le $((64 * 1024 * 1024)) ] || exit 1
+		head -c "$size" /dev/zero > pack
+		;;
 	checkout) mkdir -p quest/m0 && echo body > quest/m0/a.md && echo no > quest/m0/a.txt && echo lock > flake.lock ;;
 esac
 `,
