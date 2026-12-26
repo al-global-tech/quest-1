@@ -159,13 +159,14 @@ async function drain(deps: PostingDependencies, target: Target, only?: { group: 
 							continue;
 						}
 						const upload = parseReviews(body);
-						const dropped = await deliver(upload, target, served, deps);
+						const { dropped, pending } = await deliver(upload, target, served, deps);
 						if (path === only?.path && upload.runs.length) delivery = "uploaded";
 						if (dropped.length) {
 							const names = [...new Set(dropped.map(({ repository }) => repository))].join(", ");
 							warnings.push(`review outcomes skipped: ${target.url} takes none on ${names} from this host`);
 						}
-						rmSync(path);
+						if (pending.length) writeObject(path, { ...upload, runs: [], outcomes: pending });
+						else rmSync(path);
 					} catch (error) {
 						if (!(error instanceof PostFailure) || !error.permanent) throw error;
 						if (path === only?.path) delivery = "skipped";
@@ -205,21 +206,30 @@ async function drain(deps: PostingDependencies, target: Target, only?: { group: 
 }
 
 /**
- * Post `upload`, returning the outcomes dropped from it: those on repositories the server does not serve this host, or
- * refuses it, which would be refused on every retry. A fork losing coverage cannot block posting an upstream round that
- * settled one of its findings.
+ * Post `upload`, returning outcomes dropped from it and those whose repository coverage is still unknown. A fork losing
+ * coverage cannot block posting an upstream round that settled one of its findings, and its unknown outcomes stay queued.
  */
 async function deliver(
 	upload: ReviewUpload,
 	target: Target,
 	served: Coverage,
 	deps: PostingDependencies,
-): Promise<FindingOutcome[]> {
+): Promise<{ dropped: FindingOutcome[]; pending: FindingOutcome[] }> {
 	for (const run of upload.runs)
-		if (!served.has(run.repository.toLowerCase()))
+		if (!served.names.has(run.repository.toLowerCase())) {
+			if (!served.complete)
+				throw new Error(`${target.url} could not confirm with GitHub whether this host can post for ${run.repository}`);
 			throw new PostFailure(`${target.url} does not serve ${run.repository}`, true);
-	const dropped = upload.outcomes.filter((each) => !served.has(each.repository.toLowerCase()));
-	let outcomes = upload.outcomes.filter((each) => served.has(each.repository.toLowerCase()));
+		}
+	const dropped: FindingOutcome[] = [];
+	const pending: FindingOutcome[] = [];
+	let outcomes: FindingOutcome[] = [];
+	for (const outcome of upload.outcomes) {
+		const name = outcome.repository.toLowerCase();
+		if (served.names.has(name)) outcomes.push(outcome);
+		else if (served.complete) dropped.push(outcome);
+		else pending.push(outcome);
+	}
 	while (upload.runs.length || outcomes.length) {
 		try {
 			await sendReviews(`${target.url}/ingest`, target.token, deps, { ...upload, outcomes });
@@ -233,7 +243,7 @@ async function deliver(
 			outcomes = kept;
 		}
 	}
-	return dropped;
+	return { dropped, pending };
 }
 
 class PostFailure extends Error {

@@ -408,6 +408,50 @@ fakes("outcomes ingest refuses alone are dropped while the run posts again witho
 	}
 });
 
+fakes("incomplete coverage keeps unknown outcomes queued while the known run posts", async () => {
+	const s = setup();
+	const own: FakePull[] = [{ number: 5, body: "" }];
+	const up: FakePull[] = [];
+	const writes = onGitHub(s.repo, up, true, own);
+	writes.served.push("acme/widget");
+	try {
+		expect((await quest("--root", s.repo, "review")).code).toBe(0);
+		up.push({ number: 11, body: "" });
+		write(s.repo, "src/lib.ts", "export const x = 4;\n");
+		git(s.repo, "commit", "-qam", "fix");
+		write(s.repo, ".tmp/responses.md", "1. Fixed at src/lib.ts:1.\n");
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 9, rationale: "Fixed.", recommendation: null, findings: [] }));
+		stubEnv("QUEST_INGEST_URL", "https://visibility.example");
+		stubEnv("QUEST_INGEST_TOKEN", "host-token");
+		const worker = globalThis.fetch;
+		const posts: { runs: unknown[]; outcomes: { repository: string }[] }[] = [];
+		let incomplete = true;
+		stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+			if (String(input) === "https://visibility.example/ingest/repositories")
+				return incomplete
+					? Response.json({ repositories: ["upstream/widget"], incomplete: true })
+					: Response.json({ repositories: writes.served });
+			if (String(input) !== "https://visibility.example/ingest/reviews") return worker(input, init);
+			posts.push(JSON.parse(String(init?.body)) as (typeof posts)[number]);
+			return Response.json({ rows: {} });
+		});
+		const upstream = await quest("--root", s.repo, "review", "--responses", join(s.repo, ".tmp", "responses.md"));
+		expect(upstream.code, upstream.stderr).toBe(0);
+		expect(posts).toHaveLength(1);
+		expect(posts[0]!.runs).not.toEqual([]);
+		expect(posts[0]!.outcomes).toEqual([]);
+		writes.served.push("acme/widget");
+		incomplete = false;
+		expect(await flushReviews({ env: process.env, fetch, now: Date.now })).toEqual([]);
+		expect(posts).toHaveLength(2);
+		expect(posts[1]!.outcomes).toHaveLength(2);
+		expect(posts[1]!.outcomes.every((outcome) => outcome.repository === "acme/widget")).toBe(true);
+	} finally {
+		unstubAllGlobals();
+		unstubAllEnvs();
+	}
+});
+
 fakes(
 	"the outcomes a failed post settled reach Kixel Quest with the round's repeat, on the PR that holds them",
 	async () => {

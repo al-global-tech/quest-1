@@ -120,7 +120,7 @@ test("replaying the clean schema on populated tables is a no-op", async () => {
 	expect(await schemaSnapshot(db)).toEqual(before);
 });
 
-test("findings posted before every post was checked count only where their round's latest run was a writer's", async () => {
+test("findings posted before every post was checked remain unproven", async () => {
 	const admin = server.admin;
 	const old = { ...admin, database: "quest_before_checks" };
 	const before = migrations().filter((m) => m.name !== "verified_findings");
@@ -149,11 +149,7 @@ test("findings posted before every post was checked count only where their round
 	expect(await migrate(admin, PASSWORD, migrations(), old)).toEqual({ applied: [before.length + 1] });
 	expect(
 		await rows(old, "SELECT session, note, finding FROM review_findings WHERE push_verified ORDER BY note"),
-	).toEqual([
-		// Its round held one finding and one note, so nothing proves who posted the second of each.
-		{ session: "writer", note: false, finding: 1 },
-		{ session: "writer", note: true, finding: 1 },
-	]);
+	).toEqual([]);
 	expect(await rows(old, "SELECT 1 FROM finding_outcomes WHERE push_verified")).toEqual([]);
 });
 

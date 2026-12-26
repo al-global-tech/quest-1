@@ -94,7 +94,7 @@ test("a name resolves to the repository GitHub serves it as, by a moved reposito
 	expect(redirects.every((r) => r === "manual")).toBe(true);
 });
 
-test("review push grants follow immutable IDs, expire after 15 minutes and never cache denials or outages", async () => {
+test("review push grants and denials follow immutable IDs and cache for their TTL, but outages are never cached", async () => {
 	const { privateKey } = generateKeyPairSync("rsa", {
 		modulusLength: 2048,
 		privateKeyEncoding: { type: "pkcs1", format: "pem" },
