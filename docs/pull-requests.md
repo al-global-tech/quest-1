@@ -572,6 +572,15 @@ Codex's Windows sandbox, look broken when they may work in the worker's own
 session, so neither excludes a remote host. `ready` is a snapshot: still run
 `quest gate admit --try` on the host before dispatching.
 
+### Come back from afk
+
+`quest next --back` sorts what `/quest-afk` left for you into `afkUnsure` (PRs an
+`AFK (unsure)` decision holds, whatever else blocks them), `heldReady` (reviewed PRs that wait only for a
+pick), `blockers` (every other question), and `mergedAfk` (merged PRs with the
+`AFK:` decisions they record). `--since <time>` lists every PR merged from then,
+and without it, those among the 100 last updated. `quest schema next` prints the
+fields `--json` holds.
+
 ## Read a failure
 
 Exit codes mean the same for every command but those that pass on another
@@ -596,15 +605,6 @@ such as an invalid tree), `auth`, `outage`, `timeout`, or `failure`. `retryable`
 same command may succeed later unchanged. `credentialSource` names the credential
 GitHub refused, `partialState` what the command did or printed before it failed,
 and `recovery` what to do. `quest schema error` prints the fields.
-
-### Come back from afk
-
-`quest next --back` sorts what `/quest-afk` left for you into `afkUnsure` (PRs an
-`AFK (unsure)` decision holds, whatever else blocks them), `heldReady` (reviewed PRs that wait only for a
-pick), `blockers` (every other question), and `mergedAfk` (merged PRs with the
-`AFK:` decisions they record). `--since <time>` lists every PR merged from then,
-and without it, those among the 100 last updated. `quest schema next` prints the
-fields `--json` holds.
 
 ## Hand a loop to a fresh session
 
