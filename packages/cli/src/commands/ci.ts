@@ -3,7 +3,14 @@
 import { readFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { HOST, type Host } from "@kixel-ai/quest-core/doc";
-import { TASK_TIERS, type TaskTier } from "@kixel-ai/quest-core/manifest";
+import {
+	type Platform,
+	TASK_ARCHES,
+	TASK_PLATFORMS,
+	TASK_TIERS,
+	type TaskArch,
+	type TaskTier,
+} from "@kixel-ai/quest-core/manifest";
 import { gateBoundary, questCommand } from "@kixel-ai/quest-core/wrappers";
 import { CI_STATUSES, type CiStatus } from "@kixel-ai/quest-protocol/ci";
 import { InvalidArgumentError, Option } from "commander";
@@ -15,7 +22,7 @@ import { ciPost } from "../ci/ci-post";
 import { fmt } from "../ci/fmt";
 import { gate } from "../ci/gate";
 import { hostProbe, hostProbeOutput } from "../ci/probe";
-import { nativeOs, queryOutput, rootManifest, test as runTests } from "../ci/test";
+import { queryOutput, rootManifest, test as runTests } from "../ci/test";
 import { fleet, rankWork } from "../pr/fleet";
 import { git } from "../sys/git";
 import { cancelled, interrupts } from "../sys/interrupt";
@@ -146,7 +153,7 @@ export function registerTest(cli: Cli): void {
 				"A cached test takes the pass recorded for the same inputs instead of running. Each task gets " +
 				"QUEST_TIER, QUEST_BASE (only with a diff), and, for a workspace task, QUEST_UNITS with " +
 				"QUEST_CARGO_PACKAGES or QUEST_BUN_FILTERS, which its command must honor.\n\n" +
-				"--query prints {include: [{task, os, tier, tags, after, nix, capabilities, caches}]} for a CI " +
+				"--query prints {include: [{task, os, arch, platform, primary, tier, tags, after, nix, capabilities, caches, outputs}]} for a CI " +
 				"runner's matrix, as `quest schema test --query` describes. --explain-key prints <unit> <part> <hash> lines to diff between hosts, and " +
 				"<unit> uncached <reason> for each reason a task is not cached. Exits 1 when a task fails or writes " +
 				"a malformed report.\n\n" +
@@ -192,12 +199,34 @@ export function registerTest(cli: Cli): void {
 		.option("--base <ref>", "Diff against the merge base of HEAD and this ref")
 		.option(
 			"--os <os>",
-			`Pick tasks for ${HOST.join(", ")} (repeatable; default: this host's). Only --query accepts other operating systems`,
+			`Pick tasks for ${HOST.join(", ")} on any --arch (repeatable; default: this host's). Only --query accepts other hosts' platforms`,
 			(value: string, previous: Host[]) => {
 				if (!HOST.includes(value as Host)) throw new InvalidArgumentError(`expected one of ${HOST.join(", ")}`);
 				return [...previous, value as Host];
 			},
 			[],
+		)
+		.option(
+			"--arch <arch>",
+			`Pick tasks for ${TASK_ARCHES.join(", ")} on any --os (repeatable)`,
+			(value: string, previous: TaskArch[]) => {
+				if (!TASK_ARCHES.includes(value as TaskArch))
+					throw new InvalidArgumentError(`expected one of ${TASK_ARCHES.join(", ")}`);
+				return [...previous, value as TaskArch];
+			},
+			[],
+		)
+		.addOption(
+			new Option(
+				"--platform <os/arch>",
+				`Pick tasks for ${TASK_PLATFORMS.join(", ")} (repeatable). A run accepts this host's, or linux/armv7 on arm64 Linux that executes it`,
+			)
+				.argParser((value: string, previous: Platform[] | undefined) => {
+					if (!TASK_PLATFORMS.includes(value as Platform))
+						throw new InvalidArgumentError(`expected one of ${TASK_PLATFORMS.join(", ")}`);
+					return [...(previous ?? []), value as Platform];
+				})
+				.conflicts(["os", "arch"]),
 		)
 		.option("--fail-fast", "Stop every running task once one fails")
 		.option("--no-phases", "On a pr or gate run, start main-phase tasks without waiting for the fast phase")
@@ -224,6 +253,8 @@ export function registerTest(cli: Cli): void {
 				tag: string[];
 				base?: string;
 				os: Host[];
+				arch: TaskArch[];
+				platform?: Platform[];
 				failFast?: boolean;
 				phases: boolean;
 				query?: boolean;
@@ -256,7 +287,9 @@ export function registerTest(cli: Cli): void {
 						skip: options.skip,
 						tags: options.tag.length === 0 ? null : [...new Set(options.tag)],
 						base: options.base,
-						os: options.os.length === 0 ? [nativeOs()] : [...new Set(options.os)],
+						os: options.os.length === 0 ? undefined : options.os,
+						arch: options.arch.length === 0 ? undefined : options.arch,
+						platforms: options.platform,
 						failFast: options.failFast ?? false,
 						phases: options.phases,
 						query: options.query ?? false,

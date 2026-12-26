@@ -3,7 +3,7 @@
 import { type Doc, type HostFacts, questBranch } from "@kixel-ai/quest-core/doc";
 import type { OpenPull, PullFiles, PullRequest, Status } from "@kixel-ai/quest-core/forge";
 import { issueReferences } from "@kixel-ai/quest-core/issues";
-import { autoMergeOptOut, MANIFEST_FILE } from "@kixel-ai/quest-core/manifest";
+import { autoMergeOptOut, commitReader } from "@kixel-ai/quest-core/manifest";
 import { handedBack } from "@kixel-ai/quest-core/pr-body";
 import { ready } from "@kixel-ai/quest-core/ready";
 import type { CheckedWait, WaitingQuest } from "@kixel-ai/quest-core/unblocked";
@@ -141,8 +141,7 @@ export async function gather(
 					(rule) => rule.type === "pull_request" && object(rule.parameters).required_review_thread_resolution === true,
 				);
 				const tip = branch === defaultBranch ? base : upstreamTip(root, up.git, branch);
-				const manifest = git(root, ["ls-tree", "--full-tree", "--name-only", tip, MANIFEST_FILE]);
-				const optOut = autoMergeOptOut(manifest === "" ? null : git(root, ["show", `${tip}:${MANIFEST_FILE}`]));
+				const optOut = autoMergeOptOut(commitReader((args) => git(root, args), tip));
 				return [branch, { resolvesThreads, workflows: workflowsAt(root, tip), optOut, parkable, tip }] as const;
 			}),
 		),
