@@ -95,8 +95,8 @@ describe("a batch whose members change or conflict", () => {
 		expect(builds.map(({ picks }) => picks)).toEqual([[1, 3], [1], [3], [2]]);
 		expect(readRemoval(queue.state, 1)!.reason).toBe("failed_checks");
 		expect(skipped.merged).toBe(true);
-		// The base the last batch was built on stays reachable for the next fetch to build on.
-		expect(git(queue.root, "rev-parse", "refs/quest/base/main")).toBe(git(forge.origin, "rev-parse", "main^"));
+		// The latest base stays reachable, for the next fetch to build on.
+		expect(git(queue.root, "rev-parse", "refs/quest/base/main")).toBe(forge.main());
 	});
 
 	// Seeded, so a failure repeats: each graph is up to six picks, each writing one or two of four slots.
