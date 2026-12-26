@@ -77,10 +77,13 @@ export function mergeConflicts(root: string, ours: string, theirs: string): Merg
 /** Mints an installation token, with `workflows: write` when asked. A caching one forgets a token GitHub refused. */
 export type PushToken = ((workflows: boolean) => Promise<string>) & { invalidate?: (rejected: string) => void };
 
-/** Whether GitHub refused the credential itself, which another token may pass. */
+/**
+ * Whether GitHub refused the credential itself, which another token may pass. Git answers a 401 by asking for a
+ * username, which it cannot without a prompt.
+ */
 const refusedToken = ({ status, stderr }: GitResult): boolean =>
 	status !== 0 &&
-	/authentication failed|HTTP (?:401|403)|requested URL returned error: (?:401|403)|invalid username or (?:password|token)/i.test(
+	/authentication failed|could not read (?:username|password)|HTTP (?:401|403)|requested URL returned error: (?:401|403)|invalid username or (?:password|token)/i.test(
 		stderr,
 	);
 
@@ -165,6 +168,8 @@ export function authenticatedRead(mint: () => Promise<string>, now = Date.now): 
  * already holds and downloads only what changed, then let Git collect what no ref reaches.
  */
 export function pinBase(root: string, base: string, sha: string): void {
-	git(root, ["update-ref", `refs/quest/base/${base}`, sha]);
+	const ref = `refs/quest/base/${base}`;
+	if (tryGit(root, ["rev-parse", "--verify", "--quiet", ref]).stdout.trim() === sha) return;
+	git(root, ["update-ref", ref, sha]);
 	git(root, ["gc", "--auto", "--quiet"]);
 }

@@ -43,7 +43,7 @@ if [ -n "$kind" ]; then
   hash=$(printf '%s' "$GIT_CONFIG_VALUE_2" | sha256sum); hash=\${hash%% *}
   printf '%s %s\\n' "$kind" "$hash" >> '${seen}'
   if { [ -n '${expectedHash}' ] && [ "$hash" != '${expectedHash}' ]; } || [ -e '${reject}' ]; then
-   rm -f '${reject}'; printf 'fatal: requested URL returned error: 401\\n' >&2; exit 128
+   rm -f '${reject}'; printf "fatal: could not read Username for 'https://github.com': terminal prompts disabled\\n" >&2; exit 128
   fi
  else
   [ -z "\${GIT_CONFIG_VALUE_2-}" ] || { printf 'credential leaked into a local fetch' >&2; exit 128; }
