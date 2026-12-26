@@ -314,8 +314,8 @@ export async function github(id: number, pem: string, sleep: (ms: number) => Pro
 	}
 	const checkouts = pool(4);
 	/**
-	 * Read the root lockfile and regular quest documents of a commit, refusing it before any of it is fetched when they
-	 * exceed {@link TREE_FILE_LIMIT} or {@link TREE_LIMIT}.
+	 * Read the root lockfile and regular quest documents of a commit, refusing it before any of it is fetched when one
+	 * exceeds {@link TREE_FILE_LIMIT}, or the lockfile and all of `quest/` exceed {@link TREE_LIMIT}.
 	 */
 	const fetchTree = (repository: Identity, sha: string, credential: string) =>
 		checkouts(async () => {
@@ -325,12 +325,16 @@ export async function github(id: number, pem: string, sleep: (ms: number) => Pro
 			const wanted = root.filter((entry) => entry.path === "flake.lock" && entry.type === "blob");
 			const quest = root.find((entry) => entry.path === "quest" && entry.type === "tree");
 			// Listed on its own, so the rest of a large repository never cuts it off.
-			if (quest) wanted.push(...(await entries(repository, string(quest.sha), credential, "?recursive=1")));
+			if (quest)
+				for (const entry of await entries(repository, string(quest.sha), credential, "?recursive=1"))
+					wanted.push({ ...entry, path: `quest/${string(entry.path)}` });
 			let total = 0;
 			for (const { type, size, path } of wanted) {
 				if (type !== "blob") continue;
 				if (typeof size !== "number") throw new Error("invalid GitHub response: expected a blob size");
-				if (size > TREE_FILE_LIMIT) throw new Error(`${repository.name}@${sha}: ${path} is ${size} bytes`);
+				// Other files under quest/ are never read, so only the total bounds them.
+				const read = path === "flake.lock" || isQuest(string(path));
+				if (read && size > TREE_FILE_LIMIT) throw new Error(`${repository.name}@${sha}: ${path} is ${size} bytes`);
 				total += size;
 			}
 			if (total > TREE_LIMIT) throw new Error(`${repository.name}@${sha}: the quest tree is ${total} bytes`);

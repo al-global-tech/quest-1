@@ -1192,6 +1192,12 @@ test("lookups without a credential are capped by batch size, address, and events
 	expect(statuses).toContain(429);
 	for (let i = 0; i < 130; i++) expect(await from(`192.0.2.${i}`)).toBe(200);
 	expect(cacheEvents.length).toBeLessThanOrEqual(120);
+	// `::` hides zero groups: these are 130 networks, then one network spelled three ways.
+	for (let i = 1; i <= 130; i++) expect(await from(`2001::${i.toString(16)}:a:b:c:d`)).toBe(200);
+	const spelled = [];
+	for (let i = 0; i < 180; i++)
+		spelled.push(await from(["2001:db9::1", "2001:db9:0::1", "2001:db9:0:0:1:2:3:4"][i % 3]!));
+	expect(spelled).toContain(429);
 	expect((await post(lookup, query, "moq-reader")).status).toBe(200);
 });
 

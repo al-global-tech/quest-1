@@ -204,7 +204,13 @@ function admit(
 }
 
 /** An address's network: an IPv6 caller holds at least a whole /64. */
-const network = (ip: string) => (ip.includes(":") ? ip.split("::")[0]!.split(":").slice(0, 4).join(":") : ip);
+function network(ip: string): string {
+	if (!ip.includes(":")) return ip;
+	const [head = [], tail = []] = ip.split("::").map((part) => (part === "" ? [] : part.split(":")));
+	// `::` stands for however many zero groups complete the eight.
+	const zeros = Array<string>(Math.max(0, 8 - head.length - tail.length)).fill("0");
+	return [...head, ...zeros, ...tail].slice(0, 4).join(":");
+}
 
 /** Looks up version-pinned download URLs for this caller's requested passes. */
 export async function lookup(

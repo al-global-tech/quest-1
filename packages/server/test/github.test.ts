@@ -397,7 +397,8 @@ esac
 			expect(existsSync(log)).toBe(false);
 
 			root = [{ path: "quest", type: "tree", sha: "b".repeat(40) }];
-			files = [blob("m0/a.md", MiB)];
+			// A file no quest reads counts toward the total alone.
+			files = [blob("m0/a.md", MiB), blob("m0/diagram.png", 2 * MiB)];
 			expect(await fetchTree()).toEqual(
 				new Map([
 					["flake.lock", "lock\n"],
