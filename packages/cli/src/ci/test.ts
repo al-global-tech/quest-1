@@ -770,7 +770,13 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 			shellNames((task) => !shells.has(task.devShell!)).map(async (name) => {
 				const drvPath = await shellDrv(name);
 				if (direct(name, drvPath)) return;
-				deltas.set(name, await cachedShellDelta({ nix: nixProgram(), top, name, drvPath, env: io.env }));
+				try {
+					deltas.set(name, await cachedShellDelta({ nix: nixProgram(), top, name, drvPath, env: io.env }));
+				} catch (error) {
+					io.stderr(
+						`quest: could not cache ${name}'s shell environment, using nix develop: ${error instanceof Error ? error.message : String(error)}\n`,
+					);
+				}
 			}),
 		);
 	const bash = requireProgram("bash", io.env);
