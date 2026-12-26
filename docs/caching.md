@@ -86,7 +86,7 @@ the run uses the cache, runs directly in that merged environment, without
 entering the shell again, so it gets the toolchain its digest names even inside
 a stale entered shell. A keyed task gets:
 
-- its `environment` and `--env` variables, `QUEST_TIER`, `QUEST_BASE`, and, for a workspace task,
+- its `environment` and `--env` variables, `QUEST_TIER`, `QUEST_PLATFORM`, `QUEST_BASE`, and, for a workspace task,
   `QUEST_UNITS` and `QUEST_CARGO_PACKAGES` or `QUEST_BUN_FILTERS`
 - the caller's `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ`, `CI` (unless `ci = false`), `RUSTFLAGS`,
   `RUSTDOCFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_ENCODED_RUSTDOCFLAGS`,

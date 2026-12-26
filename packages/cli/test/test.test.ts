@@ -374,6 +374,7 @@ test.if(posix)("query prints one matrix entry per task and platform and runs not
 				arch: "aarch64",
 				platform: "linux/aarch64",
 				primary: true,
+				scoped: false,
 				tier: "pr",
 				tags: [],
 				after: [],
@@ -388,6 +389,7 @@ test.if(posix)("query prints one matrix entry per task and platform and runs not
 				arch: "aarch64",
 				platform: "linux/aarch64",
 				primary: true,
+				scoped: true,
 				tier: "gate",
 				tags: ["test"],
 				after: ["build"],
@@ -402,6 +404,7 @@ test.if(posix)("query prints one matrix entry per task and platform and runs not
 				arch: "aarch64",
 				platform: "macos/aarch64",
 				primary: false,
+				scoped: false,
 				tier: "pr",
 				tags: [],
 				after: [],
@@ -548,6 +551,20 @@ test.if(posix)("a task after another platform's needs that one's outputs in plac
 		expect(run.stderr).toContain("use is not cached, since it reads what build wrote on another platform");
 	}
 	expect(existsSync(join(dir, "built"))).toBe(false);
+});
+
+test.if(posix)("a workspace task that hands over outputs runs every unit, whatever changed", async () => {
+	const dir = repository({
+		"package.json": '{"workspaces":["a","b"]}',
+		"bun.lock": '{"lockfileVersion":1,"workspaces":{"":{},"a":{"name":"a"},"b":{"name":"b"}},"packages":{}}',
+		"a/package.json": '{"name":"a"}',
+		"b/package.json": '{"name":"b"}',
+		"quest.toml": task("js", 'echo "$QUEST_PLATFORM $QUEST_UNITS"', 'workspace = "js"\noutputs = ["out/"]'),
+	});
+	write(dir, { "a/x.ts": "" });
+	const out = await runIn(dir, { only: ["js"] });
+	const here = targetPlatforms({ query: false }, process)[0];
+	expect(out.stdout.trim().split("\n").sort(), out.stderr).toEqual([`js | ${here} a`, `js | ${here} b`]);
 });
 
 test.if(posix)(

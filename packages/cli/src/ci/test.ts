@@ -606,6 +606,8 @@ export const queryOutput = s.object({
 			platform: s.enum(TASK_PLATFORMS),
 			/** Whether that is `[repo] primary`. */
 			primary: s.boolean,
+			/** Whether the task names its platforms itself, rather than taking the default a portable one does. */
+			scoped: s.boolean,
 			/** Null for a setup step. */
 			tier: s.nullable(s.enum(TASK_TIERS)),
 			tags: s.array(s.string()),
@@ -678,6 +680,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				arch,
 				platform,
 				primary: manifest.repo.primary === platform,
+				scoped: task.scoped,
 				tier: task.tier,
 				tags: task.tags,
 				after: task.after,
@@ -914,7 +917,8 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 					throw new Error(`--unit ${name}: unknown or excluded unit of ${task.name}`);
 			// Keep workspace order, since a Cargo selection has one batch key whatever order the caller used.
 			selected = members.filter((member) => explicit.has(member.name));
-		} else if (!prerequisites.has(task.name) && !reachedWhole(task)) {
+		} else if (!prerequisites.has(task.name) && task.outputs.length === 0 && !reachedWhole(task)) {
+			// A task with outputs may supply another host's run, which needs all its work.
 			const lock = lockFor(task, members);
 			selected = members.filter((member) =>
 				unitSelected(task, manifest.repo.invalidateAll, workspaceUnit(task, member), changed!, lock),
@@ -1181,7 +1185,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	}
 	// Each unit's environment: the caller's, or for a keyed unit only the variables its digest names or that carry
 	// no result, so a flag such as RUSTFLAGS never reaches a task whose pass is replayed without it.
-	const quest: NodeJS.ProcessEnv = { QUEST_TIER: options.tier };
+	const quest: NodeJS.ProcessEnv = { QUEST_TIER: options.tier, QUEST_PLATFORM: target };
 	if (attributed) quest.QUEST_GATE_CONTEXT = gateContext(io.env);
 	if (base !== null) quest.QUEST_BASE = base;
 	// Each task's gate leads a group of its own, so it hears a signal once, from this run, whoever sent it.

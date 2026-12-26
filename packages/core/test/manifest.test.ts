@@ -78,6 +78,7 @@ nix = false
 	expect(parsed.tasks.map((task) => task.name)).toEqual(["lint", "test", "windows"]);
 	expect(parsed.tasks[0]).toEqual({
 		platforms: ["linux/aarch64", "linux/x86_64", "macos/aarch64"],
+		scoped: false,
 		outputs: [],
 		sourceFile: "quest.toml",
 		name: "lint",
@@ -1343,6 +1344,19 @@ test("a plan takes a cross-platform prerequisite from the primary platform, and 
 	expect(planned(CROSS, ["windows/x86_64"])).toEqual([]);
 	const cross = manifest(CROSS);
 	expect(pickTasks(cross, { ...selection, platform: "linux/armv7" }).map(({ name }) => name)).toEqual(["arm"]);
+	// Nor does it run what only the other platform's task needs, even where that runs here.
+	const relay = manifest(
+		`${CROSS}
+[tests.report]
+tier = "pr"
+run = "report"
+after = ["arm"]
+platforms = ["linux/aarch64"]
+`.replace('platforms = ["linux/armv7"]', 'platforms = ["linux/armv7"]\noutputs = ["results/"]'),
+	);
+	const report = pickTasks(relay, { ...selection, only: ["report"], platform: "linux/aarch64" });
+	expect(report.map(({ name }) => name)).toEqual(["report"]);
+	expect(relay.tasks.map(({ scoped }) => scoped)).toEqual([true, true, true, false]);
 	const names = (platform: Platform) => handedOver(cross, cross.tasks.find(({ name }) => name === "arm")!, platform);
 	expect(names("linux/armv7").map(({ name }) => name)).toEqual(["build"]);
 });
@@ -1375,7 +1389,16 @@ test("a bad include is refused, naming the file at fault", () => {
 		"rs/quest.toml: [tests.a] after: cycle `a` -> `b` -> `a`",
 	]);
 	expect(problems('[repo]\ninclude = ["rs/quest.toml"]\n')).toEqual(["rs/quest.toml: there is no such file"]);
-	for (const path of ["../ci.toml", "/ci.toml", "rs/*.toml", "quest.toml", "ci.json", "rs/"])
+	for (const path of [
+		"../ci.toml",
+		"/ci.toml",
+		"rs/*.toml",
+		"quest.toml",
+		"ci.json",
+		"rs/",
+		"ci/rust.toml",
+		"rs/my-quest.toml",
+	])
 		expect(problems(`[repo]\ninclude = ["${path}"]\n`), path).toHaveLength(1);
 });
 

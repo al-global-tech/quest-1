@@ -218,6 +218,8 @@ export type ManifestTask = {
 	os: Host[];
 	/** Every platform the task runs on, in `TASK_PLATFORMS` order. */
 	platforms: Platform[];
+	/** Whether its own table names its platforms, rather than taking the default a portable task does. */
+	scoped: boolean;
 	/** The path patterns of the files it leaves for tasks after it, which may run on another platform. */
 	outputs: string[];
 	/** The manifest that declares it. */
@@ -276,7 +278,14 @@ export type ManifestTask = {
 type ParsedManifest = { ok: true; manifest: Manifest } | { ok: false; problems: string[] };
 
 /** The variables `quest test` sets for every task, which a task's `environment` cannot replace. */
-const RESERVED = ["QUEST_BASE", "QUEST_BUN_FILTERS", "QUEST_CARGO_PACKAGES", "QUEST_TIER", "QUEST_UNITS"];
+const RESERVED = [
+	"QUEST_BASE",
+	"QUEST_BUN_FILTERS",
+	"QUEST_CARGO_PACKAGES",
+	"QUEST_TIER",
+	"QUEST_PLATFORM",
+	"QUEST_UNITS",
+];
 
 const NAME = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 const LABEL = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
@@ -613,8 +622,9 @@ function readRepo(read: Reader, table: unknown): ManifestRepo {
 	if (table.include !== undefined) {
 		const validate = (path: string) =>
 			artifactPath(path) ??
-			(!path.endsWith(".toml") || /[*?]/.test(path) || path.toLowerCase() === MANIFEST_FILE
-				? "expected another TOML file"
+			// Its name marks it to whatever guards or watches manifests by path, as the root's does.
+			(!path.endsWith(`/${MANIFEST_FILE}`) || /[*?]/.test(path)
+				? `expected the path of a ${MANIFEST_FILE} in a directory below the root`
 				: null);
 		repo.include = read
 			.list("[repo] include", table.include, validate)
@@ -853,6 +863,7 @@ function readTask(
 		caches: list("caches", (where, value) => read.labels(where, value)),
 		os,
 		platforms,
+		scoped: table.platforms !== undefined || table.os !== undefined || table.arch !== undefined,
 		outputs: list("outputs", (where, value) => read.list(where, value, artifactPath)),
 		sourceFile,
 		capabilities: list("capabilities", (where, value) => read.labels(where, value)),
@@ -1252,23 +1263,27 @@ export interface PlannedTask {
 }
 
 /**
- * Plan the tasks `pick` selects on each of `platforms`, each after what it runs after. A prerequisite comes from the
- * same platform when it runs there, and otherwise hands its `outputs` over from the primary platform, or from its first
- * when it does not run on that either, whether or not `platforms` names it. Throws as the selection does, or when
- * a planned task runs after a skipped one.
+ * The tasks `pick` selects on each of `platforms`, each after what it runs after, which `supplier` places: on a platform,
+ * or null to leave it and all it runs after out. Throws as the selection does, or when a task runs after a skipped one.
  */
-export function planTasks(manifest: Manifest, pick: TaskSelection, platforms: readonly Platform[]): PlannedTask[] {
+function expand(
+	manifest: Manifest,
+	pick: TaskSelection,
+	platforms: readonly Platform[],
+	supplier: (first: ManifestTask, platform: Platform) => Platform | null,
+): PlannedTask[] {
 	// Prerequisites join only after selection, so one consumer's cannot select its siblings.
 	const { chosen, before } = selectTasks(manifest, pick, platforms);
-	const { primary } = manifest.repo;
 	const plan: PlannedTask[] = [];
 	const seen = new Set<string>();
 	const add = (task: ManifestTask, platform: Platform) => {
 		const key = `${task.name}@${platform}`;
 		if (seen.has(key)) return;
 		seen.add(key);
-		for (const first of before(task))
-			add(first, [platform, primary].find((each) => first.platforms.includes(each)) ?? first.platforms[0]!);
+		for (const first of before(task)) {
+			const from = supplier(first, platform);
+			if (from !== null) add(first, from);
+		}
 		plan.push({ task, platform });
 	};
 	for (const platform of platforms)
@@ -1278,13 +1293,28 @@ export function planTasks(manifest: Manifest, pick: TaskSelection, platforms: re
 }
 
 /**
- * What one host runs of {@link planTasks} on its platform: a prerequisite that runs only elsewhere is left out, so its
- * consumer needs the {@link handedOver} outputs already in place.
+ * Plan the tasks `pick` selects across `platforms`. A prerequisite comes from the same platform when it runs there, and
+ * otherwise hands its `outputs` over from the primary platform, or from its first when it does not run on that either,
+ * whether or not `platforms` names it.
+ */
+export function planTasks(manifest: Manifest, pick: TaskSelection, platforms: readonly Platform[]): PlannedTask[] {
+	return expand(
+		manifest,
+		pick,
+		platforms,
+		(first, platform) =>
+			[platform, manifest.repo.primary].find((each) => first.platforms.includes(each)) ?? first.platforms[0]!,
+	);
+}
+
+/**
+ * What one host runs of the tasks `pick` selects. A prerequisite that runs only on other platforms is left out with all
+ * it runs after, so its consumer needs the {@link handedOver} outputs already in place.
  */
 export function pickTasks(manifest: Manifest, pick: TaskPick): ManifestTask[] {
-	return planTasks(manifest, pick, [pick.platform]).flatMap((each) =>
-		each.platform === pick.platform ? [each.task] : [],
-	);
+	return expand(manifest, pick, [pick.platform], (first, platform) =>
+		first.platforms.includes(platform) ? platform : null,
+	).map(({ task }) => task);
 }
 
 /** The tasks `task` runs after that do not run on `platform`, whose outputs another platform's host hands over. */

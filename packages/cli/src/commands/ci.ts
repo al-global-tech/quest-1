@@ -151,9 +151,9 @@ export function registerTest(cli: Cli): void {
 				"quest gate. By default it picks the tests affected by the working tree's diff, untracked files " +
 				"included, from the merge base of HEAD and --base, else the base quest changed --offline picks. A tier includes those before it, except that weekly runs alone.\n\n" +
 				"A cached test takes the pass recorded for the same inputs instead of running. Each task gets " +
-				"QUEST_TIER, QUEST_BASE (only with a diff), and, for a workspace task, QUEST_UNITS with " +
+				"QUEST_TIER, QUEST_PLATFORM, QUEST_BASE (only with a diff), and, for a workspace task, QUEST_UNITS with " +
 				"QUEST_CARGO_PACKAGES or QUEST_BUN_FILTERS, which its command must honor.\n\n" +
-				"--query prints {include: [{task, os, arch, platform, primary, tier, tags, after, nix, capabilities, caches, outputs}]} for a CI " +
+				"--query prints {include: [{task, os, arch, platform, primary, scoped, tier, tags, after, nix, capabilities, caches, outputs}]} for a CI " +
 				"runner's matrix, as `quest schema test --query` describes. --explain-key prints <unit> <part> <hash> lines to diff between hosts, and " +
 				"<unit> uncached <reason> for each reason a task is not cached. Exits 1 when a task fails or writes " +
 				"a malformed report.\n\n" +

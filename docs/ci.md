@@ -218,7 +218,7 @@ the task's `dev_shell` (all but its name and outputs), reusing
 `PATH`, the variable alone counts, as the `justfile` sets it to run host tools. A shell without
 `QUEST_DEV_SHELL`, or another flake's, such as `nix develop ../other` run from
 the repository, or one entered before a toolchain change, is not inside it either. A task [the cache](caching.md#cached-passes) keys runs in the dev shell's captured
-environment instead. Each task gets `QUEST_TIER`, `QUEST_BASE` (the merge base,
+environment instead. Each task gets `QUEST_TIER`, `QUEST_PLATFORM` (the `<os>/<arch>` it runs as), `QUEST_BASE` (the merge base,
 only when diffing), and its `environment`, exported inside the dev shell, and every line
 it prints is prefixed with its name. When `MBX_CARGO_SHIM_DIR` is set, as
 [Quest's setup-mbx action](github-actions.md#shared-github-actions) sets it, a task in the dev
@@ -272,8 +272,9 @@ Windows platforms it inherits.
 `quest test` runs the tasks of one platform, this host's. `--platform
 linux/armv7` runs that one's instead, on 64-bit Arm Linux whose CPU and kernel
 execute 32-bit programs, which `setarch linux32 true` must confirm. Those
-tasks still use the 64-bit `quest` and the `aarch64-linux` dev shell, and their
-passes are cached apart from the host's own.
+tasks still use the 64-bit `quest` and the `aarch64-linux` dev shell, so a task
+that builds for more than one platform picks its target from `QUEST_PLATFORM`.
+Their passes are cached apart from the host's own.
 
 A task can run after one on another platform when that one declares `outputs`,
 the files and directories it leaves, as path patterns:
@@ -296,7 +297,8 @@ after = ["build-armv7"]
 output must already be in the working tree, or the run fails before starting
 anything, so whoever dispatches the tasks carries them over. No digest names
 such files, so the task that reads them is never cached, nor is one that
-declares `outputs`, since a reused pass would not write them.
+declares `outputs`, since a reused pass would not write them. A workspace task
+that declares `outputs` runs every unit unless `--unit` narrows it.
 
 `--query` prints the picked tasks without running them, evaluating Nix, or
 asking Cargo, so a CI runner can plan its legs from the diff and the manifest
@@ -305,17 +307,18 @@ alone before installing a toolchain. It accepts any platform: repeat
 Its JSON is one entry per task and platform (`tier` is null for a setup step),
 under `include` for a GitHub Actions matrix, whose fields
 `quest schema test --query` prints. `primary` marks the entries on `[repo]
-primary`. What a task runs after is planned on the same platform, or if it
+primary`, and `scoped` those of a task whose own table names its platforms, so
+a dispatcher can run portable tasks on the primary platform alone. What a task runs after is planned on the same platform, or if it
 doesn't run there, on the primary platform, or else on its first, even when
 the query didn't ask for that platform:
 
 ```json
-{"include":[{"task":"build-armv7","os":"linux","arch":"aarch64","platform":"linux/aarch64","primary":true,"tier":"gate","tags":[],"after":[],"nix":true,"capabilities":[],"caches":[],"outputs":["target/armv7-unknown-linux-gnueabihf/debug/deps/"]},{"task":"armv7","os":"linux","arch":"armv7","platform":"linux/armv7","primary":false,"tier":"gate","tags":[],"after":["build-armv7"],"nix":true,"capabilities":[],"caches":[],"outputs":[]}]}
+{"include":[{"task":"build-armv7","os":"linux","arch":"aarch64","platform":"linux/aarch64","primary":true,"scoped":true,"tier":"gate","tags":[],"after":[],"nix":true,"capabilities":[],"caches":[],"outputs":["target/armv7-unknown-linux-gnueabihf/debug/deps/"]},{"task":"armv7","os":"linux","arch":"armv7","platform":"linux/armv7","primary":false,"scoped":true,"tier":"gate","tags":[],"after":["build-armv7"],"nix":true,"capabilities":[],"caches":[],"outputs":[]}]}
 ```
 
 ## Included manifests
 
-`[repo] include` lists other TOML files, by path from the repository root, whose
+`[repo] include` lists other files named `quest.toml`, by path from the repository root, whose
 `[tests.<name>]` and `[setup.<name>]` tables join the root's, so a monorepo's
 teams don't all edit one file. An included manifest holds only those tables, so
 it can't include another. Paths and commands in it are still from the
