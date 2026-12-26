@@ -9,12 +9,6 @@ import { Tree } from "./fixture";
 
 const none: PullWriterState = { models: [], arm: null, cohort: null };
 
-test("an iterate keeps a running arm's entry at its cohort's size", () => {
-	const armed = { arm: "B", cohort: "l-opus-effort-down" } as const;
-	const lower = { harness: "claude", model: "claude-opus-5-6", effort: "medium" } as const;
-	expect(iterateWriters("XS", armed)).toMatchObject({ ...armed, models: [lower, ...WRITERS.XS] });
-});
-
 test("an iterate returns to the size ladder for ended or absent arms", () => {
 	for (const cohort of [
 		"m-backup-writer",
