@@ -864,7 +864,7 @@ function capped(pulls: PullState[], wip: NextFacts["wip"] = facts().wip) {
 	}
 	return {
 		starts: found.filter(({ action }) => action === "dispatch_start").length,
-		why: waits[0]?.reasons[0]!.detail ?? null,
+		why: waits[0]?.reasons[0]?.detail ?? null,
 	};
 }
 
