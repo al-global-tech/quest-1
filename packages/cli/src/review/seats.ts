@@ -442,6 +442,8 @@ async function reviewWith(
 			[change.mergeBase, change.head, shared.base.ref],
 			[shared.level, shared.sized, shared.alone, shared.fresh, shared.trusted, shared.contributor !== null],
 			given,
+			shared.quest,
+			shared.writers,
 			previous === undefined ? null : [stored!.session, previous.head],
 			settles.map(({ number, finding, holder, copy }) => [number, finding, holder, copy]),
 			answered ?? null,

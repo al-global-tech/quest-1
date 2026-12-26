@@ -149,6 +149,7 @@ export async function review(
 	const branch = selected?.branch ?? sessionBranch(checkout, options.branch, baseBranch);
 	const pull = (await (deps.posting ?? deps.identify)?.(checkout, base.ref, branch, base.sha)) ?? undefined;
 	const common = git(checkout, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+	const checkoutHead = selected ? undefined : git(checkout, ["rev-parse", "HEAD"]);
 	const store = await openStore(common, branch, pull && { repository: pull.repository, number: pull.number }, {
 		own: options.own,
 		fresh: options.fresh,
@@ -159,6 +160,10 @@ export async function review(
 	try {
 		// The target may have changed while another review held it, which no reviewer should be paid to learn.
 		requireCommitted();
+		if (checkoutHead !== undefined && git(checkout, ["rev-parse", "HEAD"]) !== checkoutHead)
+			throw new ReviewRefusal(
+				"the checkout HEAD changed while waiting for its review lock; rerun from the intended branch",
+			);
 		if (accept === undefined) await selected?.verify?.(undefined);
 		const { saved, prefix, checkpoints } = store;
 		const run = (root: string, env = deps.env) =>

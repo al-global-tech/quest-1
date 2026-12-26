@@ -85,9 +85,13 @@ const modelsOutput = s.array(
 	}),
 );
 
-/** What `quest review --json` and `quest review accept --json` print. */
 /** What `--if-needed` prints when no round runs. */
-const coveredOutput = s.object({ covered: s.string(), next: s.string() });
+const coveredOutput = s.object({
+	covered: s.string(),
+	disposition: s.literal("done"),
+	recordError: s.literal(null),
+	next: s.string(),
+});
 
 const reviewOutput = s.union(
 	s.object({
@@ -270,13 +274,14 @@ async function runReview(cli: Cli, options: RunOptions, signal: AbortSignal): Pr
 			root(),
 			options,
 			github,
-			async (pull) => (await pullRequestStatuses([named(pull)], await readDeps(named(pull))))[0]!,
+			async (pull) => (await pullRequestStatuses([named(pull)], await readDeps(named(pull), undefined, signal)))[0]!,
 			async (pull, reviewed) => failedSince(await deps.reader(named(pull)), named(pull), reviewed),
 			async (pull) => (await readSnapshots(await deps.reader(named(pull)), [named(pull)]))[0]!.body,
+			signal,
 		);
 		if (why !== null) {
 			const next = `next done: no round ran, since ${why}`;
-			if (options.json) printJson(coveredOutput, { covered: why, next });
+			if (options.json) printJson(coveredOutput, { covered: why, disposition: "done", recordError: null, next });
 			else print(next);
 			return 0;
 		}
