@@ -20,6 +20,14 @@ const settingNames = (table: unknown, prefix = ""): string[] =>
 		? Object.entries(table).flatMap(([key, value]) => settingNames(value, `${prefix}${prefix && "."}${key}`))
 		: [prefix];
 
+/** Whether a `[tools]` value takes the host's own copy, which mise accepts even when locked and no lock entry pins. */
+function hostTool(value: unknown): boolean {
+	if (typeof value === "string") return /^(?:system$|path:)/.test(value);
+	if (Array.isArray(value)) return value.some(hostTool);
+	if (value === null || typeof value !== "object") return false;
+	return "path" in value || hostTool((value as { version?: unknown }).version);
+}
+
 /** The caller's `MISE_*` variables Quest keeps: where mise stores its tools, and how it downloads them. */
 const KEPT = ["MISE_DATA_DIR", "MISE_CACHE_DIR", "MISE_STATE_DIR", "MISE_GITHUB_TOKEN"];
 
@@ -49,6 +57,9 @@ export function miseProblem(
 		];
 		if (other.length > 0)
 			return `${needed} mise.toml sets ${other.join(", ")}, which no digest names; it may set only ${TABLES.join(", ")}, and a task's variables belong in ${MANIFEST_FILE}'s \`environment\``;
+		const host = Object.entries(config.tools ?? {}).filter(([, value]) => hostTool(value));
+		if (host.length > 0)
+			return `${needed} mise.toml takes ${host.map(([name]) => name).join(", ")} from the host, which mise.lock does not pin`;
 	}
 	return null;
 }

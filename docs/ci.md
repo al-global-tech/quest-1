@@ -320,7 +320,8 @@ system, parent, or `mise.local.toml` configuration, and none of the caller's
 `MISE_*` settings but its data, cache, and state directories and
 `MISE_GITHUB_TOKEN`. `mise.toml` may set only `min_version`, `settings`,
 `tasks`, `tool_alias`, and `tools`, and no setting that loads an environment,
-such as `env_file`: a task's variables go in its `environment`. A program that
+such as `env_file`: a task's variables go in its `environment`. No tool may be
+`system` or a `path`, which the lockfile does not pin. A program that
 `mise.toml` does not name, such as Git Bash, still comes from the host, so pin
 every tool whose version can change a result. Use a mise at least as new as the
 one that wrote the lockfile, since an older one refuses a newer format.

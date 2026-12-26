@@ -608,7 +608,9 @@ test("the Cargo home config keys alike for checkouts at any depth under it or ou
 	const deep = join(home, "worktrees", "repo", "t3-x");
 	const outside = join(tempDir(), "repo");
 	for (const top of [shallow, deep, outside]) mkdirSync(top, { recursive: true });
-	const keys = [shallow, deep, outside].map((top) => cargoConfigs(top, { HOME: home }));
+	const keys = [shallow, deep, outside].map((top) =>
+		cargoConfigs(top, { [process.platform === "win32" ? "USERPROFILE" : "HOME"]: home }),
+	);
 	expect(keys[0]).toEqual([["home:config.toml", "[net]\nretry = 2\n", null]]);
 	expect(keys[1]).toEqual(keys[0]);
 	expect(keys[2]).toEqual(keys[0]);

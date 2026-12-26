@@ -212,6 +212,11 @@ test("quest check asks a mise task for its two files, in the shape a digest can 
 		expect(problems({ ...good, "mise.toml": MISE_TOML + extra })).toEqual([
 			expect.stringContaining(`mise.toml sets ${name}, which no digest names`),
 		]);
+	// Even locked, mise 2026.11.6 takes these from the host.
+	for (const value of ['"system"', '"path:/usr"', '["1", "system"]', '{ path = "/usr" }', '{ version = "path:/usr" }'])
+		expect(problems({ ...good, "mise.toml": `[tools]\ntool = ${value}\nother = "1"\n` })).toEqual([
+			expect.stringContaining("mise.toml takes tool from the host, which mise.lock does not pin"),
+		]);
 	expect(problems({ ...good, "mise.toml": `${MISE_TOML}[settings]\nexperimental = true\n` })).toEqual([]);
 	// Both toolchains' problems at once.
 	expect(problems({}, `${miseTask("a", "x")}[tests.n]\ntier = "pr"\nrun = "x"\n`)).toEqual([

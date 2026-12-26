@@ -141,7 +141,8 @@ const OVERRIDDEN_LOCK = { uncached: "it uses a Cargo lockfile override" };
 export function cargoConfigs(top: string, env: NodeJS.ProcessEnv, memo?: Map<string, CargoConfigs>): CargoConfigs {
 	if (env.CARGO_RESOLVER_LOCKFILE_PATH !== undefined) return OVERRIDDEN_LOCK;
 	// Cargo resolves a relative home from the directory it runs in.
-	const home = env.CARGO_HOME ? resolve(top, env.CARGO_HOME) : env.HOME ? resolve(top, env.HOME, ".cargo") : null;
+	const user = process.platform === "win32" ? env.USERPROFILE : env.HOME;
+	const home = env.CARGO_HOME ? resolve(top, env.CARGO_HOME) : user ? resolve(top, user, ".cargo") : null;
 	let found = memo?.get(home ?? "");
 	if (found === undefined) {
 		found = discoverCargoConfigs(top, home);
@@ -914,7 +915,8 @@ export function unshimmed(
 	const base: Record<string, string> = {};
 	for (const [name, value] of Object.entries(env)) {
 		if (value === undefined || !keep(name)) continue;
-		base[name] = value;
+		// PowerShell and cmd name it `Path`, beside which a `PATH` set later would be a second variable.
+		base[process.platform === "win32" && name.toUpperCase() === "PATH" ? "PATH" : name] = value;
 	}
 	const shim = env.MBX_CARGO_SHIM_DIR?.replace(/[\\/]+$/, "");
 	if (shim && base.PATH !== undefined) {

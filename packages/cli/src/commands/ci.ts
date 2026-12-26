@@ -146,7 +146,7 @@ export function registerTest(cli: Cli): void {
 				"A cached test takes the pass recorded for the same inputs instead of running. Each task gets " +
 				"QUEST_TIER, QUEST_BASE (only with a diff), and, for a workspace task, QUEST_UNITS with " +
 				"QUEST_CARGO_PACKAGES or QUEST_BUN_FILTERS, which its command must honor.\n\n" +
-				"--query prints {include: [{task, os, tier, tags, after, nix, capabilities, caches}]} for a CI " +
+				"--query prints {include: [{task, os, tier, tags, after, toolchain, capabilities, caches}]} for a CI " +
 				"runner's matrix, as `quest schema test --query` describes. --explain-key prints <unit> <part> <hash> lines to diff between hosts, and " +
 				"<unit> uncached <reason> for each reason a task is not cached. Exits 1 when a task fails or writes " +
 				"a malformed report.\n\n" +

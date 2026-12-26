@@ -143,7 +143,9 @@ From the checkout, run `just install` first, then `just check`, which type-check
 every package but the cache Worker, and `just test`, which also runs `bun run test`, `bun run build`, and
 `bun scripts/release/lifecycle-check.ts dist/quest.js dev`: the native suite's tests in
 `quest.toml`, which stand in for the Nix gate on Windows. They run on the Bun
-`mise.lock` pins and reuse passes for the same inputs. Each runs only when the
+`mise.lock` pins and reuse passes for the same inputs, shared only between
+hosts on the same mise version, which CI's
+[setup-mise](../.github/actions/setup-mise/action.yml) pins. Each runs only when the
 branch changed something; `just gate --all` runs the whole suite on a fresh checkout. The shared lifecycle checks
 paths containing spaces, actual Git worktrees, CRLF plans/instructions, existing
 custom skills, conflicts, and repeated setup/removal without remote writes.

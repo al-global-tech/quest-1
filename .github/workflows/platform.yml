@@ -211,8 +211,8 @@ jobs:
           mbx-access-key-id: ${{ secrets.MBX_ACCESS_KEY_ID }}
           mbx-secret-access-key: ${{ secrets.MBX_SECRET_ACCESS_KEY }}
           mbx-write: ${{ inputs.mbx-write }}
-      # For the repository's `toolchain = "mise"` tasks, since hosted Windows images have no mise.
-      - if: matrix.os == 'windows' && hashFiles('repo/mise.lock') != ''
+      # For the repository's `toolchain = "mise"` tasks. A self-hosted runner brings its own.
+      - if: runner.environment == 'github-hosted' && hashFiles('repo/mise.lock') != ''
         uses: $/.github/actions/setup-mise
       # Nix doesn't run on Windows, so both run quest with the Bun its package.json pins.
       - uses: $/.github/actions/setup-bun
@@ -387,6 +387,8 @@ jobs:
           mbx-access-key-id: ${{ secrets.MBX_ACCESS_KEY_ID }}
           mbx-secret-access-key: ${{ secrets.MBX_SECRET_ACCESS_KEY }}
           mbx-write: ${{ inputs.mbx-write }}
+      - if: runner.environment == 'github-hosted' && hashFiles('repo/mise.lock') != ''
+        uses: $/.github/actions/setup-mise
       - uses: $/.github/actions/setup-bun
         with:
           package-json: ${{ steps.quest.outputs.dir }}/package.json

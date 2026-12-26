@@ -252,8 +252,9 @@ run = 'bun run --elide-lines=0 $QUEST_BUN_FILTERS test'
 "@kixel-ai/quest-cli" = ["scripts/test.ts", ".claude/skills/", ".agents/skills/", "justfile"]
 
 # The native Windows suite, which .github/workflows/windows.yml runs nightly through platform.yml, whose Bun, the one
-# that built quest there, runs it. Its tests take the Bun mise.lock pins, so hosts and CI reuse each other's passes. Nix
-# runs no gate test on Windows, so there `just check` and `just test` run its check and test halves instead.
+# that built quest there, runs it. Its tests take the Bun mise.lock pins, so they reuse passes that hosts publish; CI
+# only reads them. Nix runs no gate test on Windows, so there `just check` and `just test` run its check and test
+# halves instead.
 [setup.windows-install]
 toolchain = "mise"
 os = ["windows"]
