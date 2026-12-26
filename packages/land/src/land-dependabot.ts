@@ -347,7 +347,7 @@ export class Dependabot {
 	}
 
 	private save(): void {
-		save(join(this.options.state, DEPENDABOT_STATE), this.requested);
+		save(join(this.options.state, DEPENDABOT_STATE), this.requested, true);
 	}
 
 	/** Forget what earlier passes learned of PRs no longer in `open`, but the heads requested only once a PR merges. */

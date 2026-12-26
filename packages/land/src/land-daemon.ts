@@ -142,8 +142,9 @@ const CACHES = [
 	"red.json",
 	"landing.json",
 	"alerts.json",
-	"dependabot.json",
 ];
+/** State whose loss could repeat a landing, so an unreadable file must restore its backup or stop the daemon. */
+const DURABLE = [QUEUE_STATE, "dependabot.json"];
 
 /** Whether `path` holds a JSON object, as every state file here does. */
 function readable(path: string): boolean {
@@ -162,11 +163,11 @@ function readable(path: string): boolean {
  * unreadable too fails, since starting it afresh could abandon a landing half done.
  */
 export function recoverState(state: string, warn: (line: string) => void): void {
-	for (const name of [QUEUE_STATE, ...CACHES]) {
+	for (const name of [...DURABLE, ...CACHES]) {
 		const path = join(state, name);
 		if (!existsSync(path) || readable(path)) continue;
 		const backup = `${path}.prev`;
-		const restorable = name === QUEUE_STATE && existsSync(backup);
+		const restorable = DURABLE.includes(name) && existsSync(backup);
 		if (restorable && !readable(backup))
 			throw new Error(`${path} and its backup are both unreadable; finish any landing by hand, then remove them`);
 		renameSync(path, `${path}.corrupt`);

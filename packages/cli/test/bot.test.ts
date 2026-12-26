@@ -21,6 +21,8 @@ interface Fake {
 	files: File[];
 	/** `changed_files` when it disagrees with `files`. */
 	count?: number;
+	/** The last commit SHA when GitHub's commit listing is stale. */
+	commitHead?: string;
 	checks: string[];
 	rules: object[];
 	/** What the PR becomes once its files are listed. */
@@ -67,12 +69,16 @@ beforeEach(() => {
 		if (url.pathname === `${PULL}/commits`)
 			return Response.json(
 				fake.commits.map(({ author, committer, verified }, index) => ({
-					sha: String(index).repeat(40),
+					sha: index === fake.commits.length - 1 ? (fake.commitHead ?? HEAD) : String(index).repeat(40),
 					author: author && { login: author },
 					committer: committer && { login: committer },
 					commit: { verification: { verified } },
 				})),
 			);
+		if (url.pathname === `${PULL.replace(/\/pulls\/7$/, "")}/compare/${encodeURIComponent("main...")}${HEAD}`) {
+			listed = true;
+			return Response.json({ files: fake.files });
+		}
 		if (url.pathname === "/repos/acme/widget/branches/main")
 			return Response.json({
 				protected: true,
@@ -168,6 +174,7 @@ describe("fails closed on", () => {
 	test("a retarget", () => fails({ shift: { base: "dev" } }, "base changed from main to dev"));
 	test("a short listing", () => fails({ count: 2 }, "changes 2 files, but GitHub listed 1"));
 	test("a short commit listing", () => fails({ commitCount: 251 }, "has 251 commits, but GitHub listed 1"));
+	test("a stale commit listing", () => fails({ commitHead: "b".repeat(40) }, "commit listing does not end"));
 	test("3,000 files", () => fails({ count: 3000 }, "at or above the 3000"));
 	test("no files", () => fails({ count: 0 }, "no changed files"));
 });

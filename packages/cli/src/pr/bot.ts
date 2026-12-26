@@ -11,6 +11,7 @@ import {
 	requirements,
 	string,
 } from "@kixel-ai/quest-github/client";
+import { headFiles } from "@kixel-ai/quest-github/files";
 
 /** GitHub's changed-file listing stops at this many entries without saying so. */
 const MAX_FILES = 3000;
@@ -54,8 +55,15 @@ async function metadata(github: GitHubReader, pr: PullRequest, head: string): Pr
 }
 
 /** Every path the PR changes, both sides of a rename included, or a thrown error if the listing is incomplete. */
-async function changedPaths(github: GitHubReader, pr: PullRequest, expected: number): Promise<string[]> {
-	const files = await github.all(`${repositoryPath(pr)}/pulls/${pr.number}/files?per_page=100`);
+async function changedPaths(
+	github: GitHubReader,
+	pr: PullRequest,
+	base: string,
+	head: string,
+	expected: number,
+): Promise<string[]> {
+	const files = await headFiles(github, pr, base, head);
+	if (files === null) throw new Error(`PR #${pr.number} changes too many files for GitHub to compare at ${head}`);
 	if (files.length !== expected)
 		throw new Error(`PR #${pr.number} changes ${expected} files, but GitHub listed ${files.length}`);
 	return files.flatMap((file) => [
@@ -75,10 +83,12 @@ function botCommit(commit: ObjectValue): boolean {
 }
 
 /** Why the PR holds a commit its bot did not make, or null; a listing GitHub cut short throws. */
-async function foreignCommit(github: GitHubReader, pr: PullRequest, expected: number): Promise<string | null> {
+async function foreignCommit(github: GitHubReader, pr: PullRequest, expected: number, head: string): Promise<string | null> {
 	const commits = await github.all(`${repositoryPath(pr)}/pulls/${pr.number}/commits?per_page=100`);
 	if (commits.length !== expected)
 		throw new Error(`PR #${pr.number} has ${expected} commits, but GitHub listed ${commits.length}`);
+	if (string(commits.at(-1)?.sha) !== head)
+		throw new Error(`PR #${pr.number} commit listing does not end at ${head}`);
 	const foreign = commits.find((commit) => !botCommit(commit));
 	return foreign === undefined ? null : `${DEPENDABOT} did not make its commit ${string(foreign.sha)}`;
 }
@@ -107,8 +117,8 @@ export async function classifyBot(
 ): Promise<BotAction> {
 	const before = await metadata(github, pr, head);
 	if (before.author !== DEPENDABOT) throw new Error(`PR #${pr.number} is by ${before.author}, not ${DEPENDABOT}`);
-	const paths = await changedPaths(github, pr, before.files);
-	const foreign = await foreignCommit(github, pr, before.commits);
+	const paths = await changedPaths(github, pr, before.base, head, before.files);
+	const foreign = await foreignCommit(github, pr, before.commits, head);
 	const needs = await requirements(github, pr, before.base);
 	const after = await metadata(github, pr, head);
 	for (const key of Object.keys(before) as (keyof Metadata)[])

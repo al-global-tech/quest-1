@@ -159,7 +159,7 @@ class Fake {
 			);
 		}
 		if (tail.startsWith("/compare/")) {
-			const pull = this.pulls.find(({ head }) => tail.endsWith(head))!;
+			const pull = this.pulls.find(({ head, pushes }) => tail.endsWith(head) || pushes.some(({ sha }) => tail.endsWith(sha)))!;
 			return Response.json({
 				status: "ahead",
 				merge_base_commit: { sha: C },
@@ -358,7 +358,7 @@ describe.each(["github", "own"] as const)("on the %s queue", (mode) => {
 		restart();
 		const pull = fake.open();
 		expect(await pass()).toEqual([expect.stringContaining("needs a maintainer: it changes Cargo.lock")]);
-		const reads = () => fake.requests.filter((path) => path.endsWith("/files")).length;
+		const reads = () => fake.requests.filter((path) => path.includes("/compare/")).length;
 		expect(await pass()).toEqual([]);
 		expect(reads()).toBe(1);
 		fake.extra = [{ type: "deletion" }];
@@ -372,9 +372,9 @@ describe.each(["github", "own"] as const)("on the %s queue", (mode) => {
 		const pull = fake.open();
 		fake.open({ head: B, pushes: [{ sha: B, at: START }] });
 		fake.before = (path) => {
-			if (path.endsWith("/pulls/1/files")) pull.head = C;
+			if (path.endsWith(`/compare/main...${A}`)) pull.head = C;
 		};
-		expect(await pass()).toEqual([expect.stringContaining("head moved"), `dependabot 2 ${B}: armed`]);
+		expect(await pass()).toEqual([expect.stringContaining("commit listing does not end"), `dependabot 2 ${B}: armed`]);
 	});
 
 	test.each(["HoldOwnership", "DependabotPicks"])("a retarget before %s requests nothing", async (operation) => {
