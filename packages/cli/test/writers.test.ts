@@ -25,9 +25,13 @@ test("an iterate returns to the size ladder for ended or absent arms", () => {
 		"m-opus-astra",
 		"l-opus-astra",
 		"xl-opus-astra",
+		"s-opus-effort-down",
+		"m-opus-effort-down",
+		"l-opus-effort-down",
+		"xl-opus-effort-down",
 	])
 		for (const arm of ["A", "B"] as const) {
-			expect(iterateWriters("M", { arm, cohort })).toEqual({ arm: null, cohort: null, models: WRITERS.M });
+			expect(iterateWriters("XS", { arm, cohort })).toEqual({ arm: null, cohort: null, models: WRITERS.XS });
 		}
 	for (const writer of [null, { arm: null, cohort: null }])
 		expect(iterateWriters("S", writer)).toEqual({ arm: null, cohort: null, models: WRITERS.S });

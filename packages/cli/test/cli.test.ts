@@ -3,17 +3,26 @@
 import { afterEach, expect, mock, setSystemTime, spyOn, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { parse } from "@kixel-ai/quest-core/doc";
 import { InputError, Refusal } from "@kixel-ai/quest-core/forge";
-import { GitHubGraphQLError, GitHubHttpError, GitHubOutage, GitHubRateLimitError } from "@kixel-ai/quest-github/client";
+import {
+	ChangedWhileReading,
+	GitHubGraphQLError,
+	GitHubHttpError,
+	GitHubOutage,
+	GitHubRateLimitError,
+} from "@kixel-ai/quest-github/client";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
 import { createCli, UsageError } from "../src/commands/cli";
 import { describeFailure, errorOutput } from "../src/commands/failure";
 import * as claims from "../src/pr/claims";
 import { CredentialError } from "../src/pr/github";
+import * as gathering from "../src/pr/next/gather";
 import { WaitTimeout } from "../src/pr/wait";
 import { ReviewOutageError } from "../src/review/errors";
 import * as models from "../src/review/models";
 import { REVIEWS, WRITERS } from "../src/review/models";
+import { GitError } from "../src/sys/git";
 import * as prState from "../src/telemetry/pr-state";
 import { cli as run2 } from "./claim-fakes";
 import { described, ONE, run, Tree, tempDir } from "./fixture";
@@ -327,11 +336,11 @@ test("schema lists the commands that print JSON, and describes what one prints",
 	const commands = stdout.trimEnd().split("\n");
 	expect(commands).toEqual(expect.arrayContaining(["unblocked", "waiting", "next", "status", "pr view", "review"]));
 	// Every command that takes --json is described, so none is left to a hand-kept list.
-	const always = ["gate status", "gate admit --probe", "loop", "test", "error", "pr classify-bot"];
+	const always = ["gate status", "gate admit --probe", "gate admit --rank", "loop", "pr classify-bot"];
 	expect(commands).toEqual(expect.arrayContaining(always));
 	for (const command of commands) {
 		const words = command.split(" ");
-		if (!always.includes(command)) expect(run(...words, "--help").stdout).toContain("--json");
+		if (![...always, "error"].includes(command)) expect(run(...words, "--help").stdout).toContain("--json");
 		expect(JSON.parse(run("schema", ...words).stdout)).toBeObject();
 	}
 	expect(JSON.parse(run("schema", "unblocked").stdout)).toMatchObject({
@@ -341,7 +350,7 @@ test("schema lists the commands that print JSON, and describes what one prints",
 			properties: { path: { type: "string" }, size: { enum: ["XS", "S", "M", "L", "XL", null] } },
 		},
 	});
-	for (const words of [["pr"], ["gate"], ["pr", "merge"], ["bogus"], ["unblocked", "--bogus"]]) {
+	for (const words of [["pr"], ["gate"], ["test", "--query"], ["pr", "merge"], ["bogus"], ["unblocked", "--bogus"]]) {
 		const refused = run("schema", ...words);
 		expect(refused).toMatchObject({ code: 2, stdout: "" });
 		expect(refused.stderr).toContain(`quest ${words.join(" ")} prints no JSON`);
@@ -405,6 +414,7 @@ test("a failed --json command prints one error object on stderr and nothing on s
 		["models", "--json"],
 		["models", "M", "--json", "--arm", "A"],
 		["models", "M", "--json", "--pr", "1", "--role", "review"],
+		["next", "1", "--json", "--back"],
 	]) {
 		const out = Tree.baseline().run(...args);
 		expect(out).toMatchObject({ code: 2, stdout: "" });
@@ -439,11 +449,18 @@ test("each kind of error leaves its exit code and names what a caller does about
 		[new CredentialError("x"), 1, { category: "auth", code: "no_credential" }],
 		[new GitHubRateLimitError("x", "primary", 90), 1, { category: "outage", retryable: true, retryAfterSeconds: 90 }],
 		[new GitHubOutage("x"), 1, { category: "outage", retryable: true }],
+		[new ChangedWhileReading("x"), 1, { category: "failure", code: "changed_while_reading", retryable: true }],
 		[new GitHubHttpError(401, "x", source), 1, { category: "auth", credentialSource: source }],
 		[new GitHubHttpError(404, "x", source), 1, { code: "github_not_found", credentialSource: source }],
 		[new GitHubHttpError(422, "x", source), 1, { code: "github_refused", category: "failure" }],
 		[new GitHubGraphQLError(["FORBIDDEN"], ["x"], source), 1, { category: "auth", credentialSource: source }],
 		[new GitHubGraphQLError(["INTERNAL"], ["x"]), 1, { code: "github_unavailable", retryable: true }],
+		[
+			new GitError("ls-remote", 128, "", "fatal: Could not resolve host: github.com"),
+			1,
+			{ code: "git_unreachable", category: "outage", retryable: true },
+		],
+		[new GitError("rev-parse", 128, "", "fatal: bad revision"), 1, { code: "git_failed", retryable: false }],
 		// Context around an outage keeps it retryable, and never turns a wrapped refusal into another exit code.
 		[new Error("PR #1", { cause: new GitHubOutage("x") }), 1, { category: "outage", message: "PR #1" }],
 		[new Error("x", { cause: new Refusal("y") }), 1, { category: "failure", code: "failed", retryable: false }],
@@ -477,7 +494,36 @@ test("settle reports what the done callback throws, sync or async, with its exit
 	}
 });
 
-test("models --pr ranks what an iterate runs, a running arm first with its cohort", async () => {
+test("nothing a --json command still reads warns after its error object", () => {
+	let text = "";
+	const cli = createCli(["--json"], { stdout: () => {}, stderr: (line) => (text += line) });
+	cli.warn("before");
+	cli.fail(new UsageError("x"));
+	cli.warn("after");
+	expect(text).toStartWith("quest: before\n");
+	expect(reported(text)).toMatchObject({ message: "x" });
+});
+
+test("an invalid quest tree keeps a named PR's quest, and drops every quest from the full plan", async () => {
+	stubEnv("GH_TOKEN", "token");
+	spyOn(globalThis, "fetch").mockImplementation((async () => new Response("{}", { status: 404 })) as never);
+	const docs = [parse(ONE, "# [S] One\n\n## Requires\n")];
+	spyOn(claims, "target").mockResolvedValue({
+		base: "b",
+		branches: new Map(),
+		tree: { docs, exists: () => true },
+	} as never);
+	const gather = spyOn(gathering, "gather").mockRejectedValue(new Refusal("stop"));
+	for (const [args, read] of [
+		[["https://github.com/o/r/pull/7"], docs],
+		[[], []],
+	] as const) {
+		expect((await run2("next", ...args)).code).toBe(3);
+		expect(gather.mock.lastCall![2].docs).toEqual(read as never);
+	}
+});
+
+test("models --pr ranks what an iterate runs, a running arm first, every entry keeping the PR's arm", async () => {
 	const url = "https://github.com/o/r/pull/7";
 	stubEnv("GH_TOKEN", "token");
 	spyOn(claims, "currentRepository").mockImplementation(async (_client, repository) => ({ repository, id: 9 }));
@@ -497,16 +543,16 @@ test("models --pr ranks what an iterate runs, a running arm first with its cohor
 	read.mockImplementation(async () => [{ writers: { ...none, arm: "B", cohort: "m-try" }, progress: null as never }]);
 	const [first, second] = (await run2("models", "S", "--pr", url)).stdout.split("\n");
 	expect(first).toBe([entry.harness, entry.model, entry.effort, "B", "m-try"].join("\t"));
-	expect(second!.split("\t")).toHaveLength(3);
+	expect(second).toEndWith("\tB\tm-try");
 	const routed = JSON.parse((await run2("models", "S", "--pr", url, "--route", "--json")).stdout);
 	expect(routed[0]).toMatchObject({ ...entry, arm: "B", cohort: "m-try" });
 	expect(routed[0].routeCommand).toEndWith("--role iterating --arm B --cohort m-try");
-	expect(routed[1]).not.toHaveProperty("arm");
-	expect(routed[1].routeCommand).toEndWith("--role iterating");
-	// An arm passed over leaves the ladder's entries without it.
+	expect(routed[1]).toMatchObject({ arm: "B", cohort: "m-try" });
+	expect(routed[1].routeCommand).toEndWith("--role iterating --arm B --cohort m-try");
+	// The PR stays in the arm it drew when that arm's entry is passed over.
 	const passed = `${entry.harness}/${entry.model}/${entry.effort}=limited`;
 	const [next] = (await run2("models", "S", "--pr", url, "--route", "--passed", passed)).stdout.split("\n");
-	expect(next).toEndWith(`--role iterating --passed ${passed}`);
+	expect(next).toEndWith(`--role iterating --arm B --cohort m-try --passed ${passed}`);
 	for (const flags of [
 		["--arm", "A", "--cohort", "x"],
 		["--role", "review"],
