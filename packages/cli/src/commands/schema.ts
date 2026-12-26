@@ -24,26 +24,17 @@ export function registerSchema(cli: Cli): void {
 		.command("schema")
 		.summary("Print the JSON Schema of the JSON a command prints")
 		.description(
-<<<<<<< HEAD
-			"Print the JSON Schema of what a command's --json prints, or list the commands that take --json with " +
-				"no command. `quest schema error` describes the object a failed --json command prints as the last line of stderr.\n\n" +
-				"Exits 0 when done and 2 for a command that takes no --json.",
-=======
 			"Print the JSON Schema of what a command's --json prints, or of what one that always prints JSON does, " +
 				"such as gate status or loop. With no command, list every one it describes. Where a command prints one " +
-				"object per line, the schema is each object's.\n\n" +
+				"object per line, the schema is each object's. `quest schema error` describes the object a failed --json " +
+				"command prints as the last line of stderr.\n\n" +
 				"Exits 0 when done and 2 for a command that prints no JSON.",
->>>>>>> origin/main
 		)
-		.argument("[command...]", "Command whose output to describe, such as unblocked, pr view, or test --query")
-		// A listed command may hold its own flag, as `test --query` does.
+		.argument("[command...]", "Command whose output to describe, such as unblocked, pr view, or gate status")
+		// A listed command may hold its own flag, as `gate admit --probe` does.
 		.allowUnknownOption()
 		.action((words: string[]) => {
-<<<<<<< HEAD
-			const all = outputs(program).set("error", errorOutput);
-=======
-			const all = new Map([...jsonOptions(program), ...outputs]);
->>>>>>> origin/main
+			const all = new Map([...jsonOptions(program), ...outputs]).set("error", errorOutput);
 			if (words.length === 0) {
 				for (const name of all.keys()) print(name);
 				return;

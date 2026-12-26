@@ -20,7 +20,7 @@ import { REFERENCE_LINE } from "@kixel-ai/quest-core/init";
 import { waitFor } from "@kixel-ai/quest-test-support/stubs";
 import { resolveBase } from "../src/ci/changed";
 import { nixSystem } from "../src/ci/task-cache";
-import { manifestProblems, nativeOs, queryOutput, test as questTest, type TestOptions } from "../src/ci/test";
+import { manifestProblems, nativeOs, test as questTest, type TestOptions, testOutput } from "../src/ci/test";
 import { main } from "../src/main";
 import { hostLogsPass } from "../src/telemetry/host-logs";
 import { reportProblem } from "../src/telemetry/reports";
@@ -73,69 +73,6 @@ function realQuest(): string {
 	return bin;
 }
 
-<<<<<<< HEAD
-/** The variables of the dev shell entered for the repository at `dir`, with the toolchain of the derivation `drv`. */
-const entered = (dir: string, drv = "/nix/store/stub-shell.drv"): NodeJS.ProcessEnv => ({
-	IN_NIX_SHELL: "impure",
-	QUEST_DEV_SHELL: dir,
-	stdenv: "/nix/store/stub-stdenv",
-	buildInputs: "",
-	nativeBuildInputs: drv,
-	shellHook: "hook",
-});
-
-const task = (name: string, script: string, extra = "") =>
-	`[tests.${name}]\ntier = "pr"\nrun = ${JSON.stringify(script)}\nnix = false\n${extra}\n`;
-
-async function runIn(
-	dir: string,
-	options: Partial<TestOptions> = {},
-	env: NodeJS.ProcessEnv = {},
-	remoteFetch?: typeof globalThis.fetch,
-	cpuFeatures?: () => string[],
-	now = () => 0,
-): Promise<{ code: number; stdout: string; stderr: string; log: string[] }> {
-	const { bin, log } = stubs();
-	let stdout = "";
-	let stderr = "";
-	const code = await questTest(
-		{
-			root: dir,
-			tier: "pr",
-			all: false,
-			only: null,
-			tags: null,
-			base: undefined,
-			os: [nativeOs()],
-			failFast: false,
-			phases: true,
-			json: false,
-			report: undefined,
-			// The cache's own tests turn it on, with a cache directory of their own.
-			cache: false,
-			...options,
-		},
-		{
-			stdout: (text) => {
-				stdout += text;
-			},
-			stderr: (text) => {
-				stderr += text;
-			},
-			// The test's own config home, since Bun's homedir() ignores the HOME packages/test-support sets: the host's
-			// config, such as its host metrics consent, would change the commands a run starts.
-			env: { PATH: `${bin}:${process.env.PATH}`, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, ...env },
-			now,
-			fetch: remoteFetch,
-			cpuFeatures,
-		},
-	);
-	const logged = existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [];
-	return { code, stdout, stderr, log: logged };
-}
-
-=======
->>>>>>> origin/main
 test.if(posix)("a task starts once those it runs after pass, and independent tasks start at once", async () => {
 	const dir = repository({
 		"quest.toml": [
@@ -421,7 +358,7 @@ test.if(posix)("query prints one matrix entry per task and operating system and 
 	});
 	const out = await runIn(dir, { tier: "gate", all: true, json: true, os: ["linux", "macos"] });
 	expect(out.code).toBe(0);
-	expect(described(queryOutput, JSON.parse(out.stdout))).toEqual({
+	expect(described(testOutput, JSON.parse(out.stdout))).toEqual({
 		include: [
 			{
 				task: "build",
@@ -522,30 +459,7 @@ test.if(posix)("a Nix task enters the dev shell unless already in this repositor
 	expect(plain.stdout).toBe("plain | plain\n");
 });
 
-<<<<<<< HEAD
-test.if(posix)("inside nix develop, mbx's Cargo shim goes back in front of the dev shell's tools", async () => {
-	const dir = repository({
-		"flake.nix": "{}",
-		// biome-ignore lint/suspicious/noTemplateCurlyInString: shell or Nix syntax the test runs or parses
-		"quest.toml": '[tests.nixed]\ntier = "pr"\nrun = "echo first=${PATH%%:*}"\nenvironment = { A = "1" }\n',
-	});
-	// The launcher runs an inherited BASH_ENV no second time before the task's own Bash.
-	const counter = join(tempDir(), "count");
-	const startup = join(tempDir(), "startup.sh");
-	writeFileSync(startup, `echo ran >> ${quote(counter)}\n`);
-	const out = await runIn(dir, { all: true }, { MBX_CARGO_SHIM_DIR: "/shim", BASH_ENV: startup });
-	expect(out.code, out.stderr).toBe(0);
-	expect(out.stdout).toBe("nixed | first=/shim\n");
-	expect(readFileSync(counter, "utf8")).toBe("ran\n");
-	// Without it, the command is the shell's own.
-	const plain = await runIn(dir, { all: true });
-	expect(plain.log).toContain(`nix develop ${dir} --command env A=1 bash -eo pipefail -c echo first=\${PATH%%:*}`);
-});
-
 test.if(posix)("only --json accepts tasks for another operating system", async () => {
-=======
-test.if(posix)("only --query accepts tasks for another operating system", async () => {
->>>>>>> origin/main
 	const here = nativeOs();
 	const other = here === "linux" ? "macos" : "linux";
 	const dir = repository({ "quest.toml": task("port", "touch ran", `os = ["${other}"]`) });
@@ -1503,14 +1417,9 @@ test.if(posix)("skip leaves a task out of a run and of a query", async () => {
 	const cli = scopedCli(scopedRepository());
 	const run = await cli("--no-cache", "--all", "--skip", "rs", "--skip", "lint");
 	expect(ran(run), run.stderr).toEqual(["app  | app", "prep | prep"]);
-<<<<<<< HEAD
 	const query = await cli("--all", "--skip", "rs", "--json", "--os", "linux", "--os", "macos");
-	const names = JSON.parse(query.stdout).include.map(({ task, os }: { task: string; os: string }) => `${os} ${task}`);
-=======
-	const query = await cli("--all", "--skip", "rs", "--query", "--os", "linux", "--os", "macos");
-	const { include } = described(queryOutput, JSON.parse(query.stdout));
+	const { include } = described(testOutput, JSON.parse(query.stdout));
 	const names = include.map(({ task, os }: { task: string; os: string }) => `${os} ${task}`);
->>>>>>> origin/main
 	expect(names).toEqual(["linux", "macos"].flatMap((os) => ["prep", "app", "lint"].map((task) => `${os} ${task}`)));
 	for (const [args, message] of [
 		[["--skip", "nope"], "declares no test or setup step named nope"],

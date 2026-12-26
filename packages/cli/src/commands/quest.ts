@@ -30,7 +30,6 @@ import { s } from "@kixel-ai/quest-protocol/schema";
 import { Option } from "commander";
 import { localHost } from "../ci/probe";
 import { manifestProblems } from "../ci/test";
-import { back, backOutput, mergedAfk } from "../pr/back";
 import { held, openDrafts, reach, target, upstreamRefs } from "../pr/claims";
 import { hostList, probeFleet, rankFleet } from "../pr/fleet";
 import { parsePull } from "../pr/github";
@@ -50,14 +49,9 @@ import { checkout, collect, load, type Snapshot, snapshot, under } from "../ques
 import { model, questWriters } from "../review/models";
 import { noteBranch } from "../review/routing";
 import { staleRelease } from "../telemetry/release";
-<<<<<<< HEAD
 import { positiveInteger, withinRoot } from "./arguments";
 import { type Cli, DOCS, JsonOption, PR_ARGUMENT, UsageError } from "./cli";
 import { InvalidTree } from "./failure";
-=======
-import { instant, positiveInteger, withinRoot } from "./arguments";
-import { type Cli, DOCS, JsonOption, UsageError } from "./cli";
->>>>>>> origin/main
 
 /** The local calendar date as `## Scheduled` writes it, `YYYY-MM-DD`. */
 const today = () => {
@@ -237,7 +231,7 @@ const unblockedOutput = s.array(
 /** What `quest waiting --json` prints: each entry, with its `## Hosts` when it is a quest. */
 const waitingOutput = s.array(s.object({ ...waitingQuest.shape, hosts: s.optional(hostsNamed) }));
 
-const nextOutput = s.union(s.array(nextAction), backOutput);
+const nextOutput = s.array(nextAction);
 
 /** Register `quest unblocked`. */
 export function registerUnblocked(cli: Cli): void {
@@ -255,12 +249,8 @@ export function registerUnblocked(cli: Cli): void {
 				"quests.\n\n" +
 				"--unclaimed reads the upstream's default branch instead of the checkout and drops quests with a " +
 				"claim branch or open PR, listing each on stderr with how long ago its PR was active.\n\n" +
-<<<<<<< HEAD
-				"Exits 0 whether or not a quest is blocked, 1 when quest check fails, and 2 for a path that is no quest.\n\n" +
-=======
-				"Exits 0 whether or not a quest is blocked, 2 for invalid arguments, such as --json, --limit, or --unclaimed " +
-				"with a path, and 1 for other failures.\n\n" +
->>>>>>> origin/main
+				"Exits 0 whether or not a quest is blocked, 2 for a path that is no quest or other invalid arguments, such as " +
+				"--json, --limit, or --unclaimed with a path, and 1 when quest check fails or for other failures.\n\n" +
 				`${DOCS}/quest-log.md#prioritize-ready-work`,
 		)
 		.argument("[path]", "Quest to explain instead of ranking every ready quest")
@@ -429,35 +419,17 @@ export function registerNext(cli: Cli): void {
 				"action a fleet of {ranked, excluded}: the hosts that can take it, best first, and why each other cannot. It " +
 				"counts each action on its first host before ranking the next. A host whose probe fails ranks last with " +
 				"its error, which stderr also names, and changes no exit code.\n\n" +
-				"--back prints what /quest-back goes over instead: the PRs an AFK (unsure) decision holds, those that wait " +
-				"only for a merge pick, every other question for the user, and the merged PRs that record AFK: " +
-				"decisions, each line led by afk-unsure, held-ready, blocker, or merged-afk.\n\n" +
 				"Stderr also says when this quest is older than the latest release.\n\n" +
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 0 whatever it finds, 2 for invalid arguments, " +
 				"and 1 for other failures. When the default branch's quests are invalid, it reports why on stderr, prints the " +
 				"PRs alone, and exits 1; with --json stderr gives them as an error of category domain_finding.\n\n" +
 				`${DOCS}/pull-requests.md#plan-the-next-actions`,
 		)
-<<<<<<< HEAD
 		.argument("[pr...]", `Sort only these: ${PR_ARGUMENT}`)
 		.addOption(new JsonOption(nextOutput, "Print a deterministic JSON array"))
-=======
-		.addOption(new JsonOption(nextOutput, "Print a deterministic JSON array, or with --back an object"))
->>>>>>> origin/main
 		.option("--afk", "Mark each ask_human as one /quest-afk may decide or must hold for /quest-back")
-		.addOption(
-			new Option("--hosts <host,...>", "Rank these hosts for each dispatch: local, or SSH destinations").argParser(
-				hostList,
-			),
-		)
-		.addOption(new Option("--back", "Print only what /quest-back goes over").conflicts("hosts"))
-		.option(
-			"--since <time>",
-			"With --back, when /quest-afk started, in ISO 8601 (default: the 100 last updated PRs)",
-			instant,
-		)
+		.option("--hosts <host,...>", "Rank these hosts for each dispatch: local, or SSH destinations", hostList)
 		.option("--remote <name>", "Remote whose upstream to read", "origin")
-<<<<<<< HEAD
 		.action((values: string[], options: { json?: boolean; afk?: boolean; hosts?: string[]; remote: string }) => {
 			const deps = claimDependencies();
 			settle(
@@ -465,7 +437,7 @@ export function registerNext(cli: Cli): void {
 					const release = staleRelease(process.env, fetch);
 					const probing = options.hosts && probeFleet(options.hosts, process.env);
 					const [at, only] = await Promise.all([target(root(), options.remote, deps), pulls(values)]);
-					// An invalid tree starts nothing, but the PR that repairs it still has to land.
+					// An invalid tree starts nothing, but the PR that repairs it still has to land, and a named PR keeps its quest.
 					let invalid: InvalidTree | null = null;
 					try {
 						validate(at.tree);
@@ -476,7 +448,7 @@ export function registerNext(cli: Cli): void {
 					const facts = await gather(
 						root(),
 						at.up,
-						{ base: at.base, branches: at.branches, docs: invalid === null ? at.tree.docs : [] },
+						{ base: at.base, branches: at.branches, docs: invalid === null || values.length > 0 ? at.tree.docs : [] },
 						{
 							afk: options.afk ?? false,
 							today: today(),
@@ -502,69 +474,6 @@ export function registerNext(cli: Cli): void {
 				},
 			);
 		});
-=======
-		.action(
-			(options: {
-				json?: boolean;
-				afk?: boolean;
-				hosts?: string[];
-				back?: boolean;
-				since?: number;
-				remote: string;
-			}) => {
-				if (options.since !== undefined && !options.back) throw new UsageError("--since needs --back");
-				const deps = claimDependencies();
-				settle(
-					(async () => {
-						const release = staleRelease(process.env, fetch);
-						const probing = options.hosts && probeFleet(options.hosts, process.env);
-						const at = await target(root(), options.remote, deps);
-						// An invalid tree starts nothing, but the PR that repairs it still has to land.
-						const sound = valid(at.tree);
-						const facts = await gather(
-							root(),
-							at.up,
-							{ base: at.base, branches: at.branches, docs: sound ? at.tree.docs : [] },
-							{
-								afk: options.afk ?? false,
-								today: today(),
-								now: Date.now(),
-								rotation: rotation(process.env, root()),
-								host: localHost(process.env),
-							},
-							{ ...deps, env: process.env, fetch },
-						);
-						const actions = plan(facts);
-						const stale = await release;
-						if (stale !== null) warn(stale);
-						if (options.back) {
-							const { repository } = at.up.github!;
-							const merged = await mergedAfk(await deps.reader(repository), repository, options.since ?? null);
-							const undecided = facts.pulls
-								.filter(({ sweep, status }) => (status?.afkUnsure ?? sweep.afkUnsure ?? 0) > 0)
-								.map(({ sweep }) => sweep.url);
-							return { sound, actions: back(actions, new Set(undecided), merged) };
-						}
-						if (probing === undefined) return { sound, actions };
-						const probes = await probing;
-						for (const { host, error } of probes) if (error !== null) warn(`${host}: ${error}`);
-						return { sound, actions: rankFleet(actions, probes) };
-					})(),
-					({ sound, actions }) => {
-						if (options.json) printJson(nextOutput, actions);
-						else if (Array.isArray(actions)) for (const item of actions) print(nextLine(item));
-						else {
-							for (const item of actions.afkUnsure) print(`afk-unsure\t${nextLine(item)}`);
-							for (const item of actions.heldReady) print(`held-ready\t${nextLine(item)}`);
-							for (const item of actions.blockers) print(`blocker\t${nextLine(item)}`);
-							for (const { pr, decisions } of actions.mergedAfk) print(`merged-afk\t${pr}\t${decisions.join(" | ")}`);
-						}
-						return sound ? 0 : 1;
-					},
-				);
-			},
-		);
->>>>>>> origin/main
 }
 
 /** Register `quest loop`. */

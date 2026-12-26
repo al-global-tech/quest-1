@@ -19,64 +19,6 @@ import { pricingKey, runTokenMax } from "../telemetry/sessions";
 import { nonEmpty, positiveInteger } from "./arguments";
 import { type Cli, DOCS, UsageError } from "./cli";
 
-<<<<<<< HEAD
-/** Register `quest implementer`. */
-export function registerImplementer(cli: Cli): void {
-	const { print, program } = cli;
-	program
-		.command("implementer")
-		.summary("Print the running agent session's Implementer line, read from its transcript")
-		.description(
-			"Print the `Implementer: <harness>, <model>, <effort>` line of the running agent session, naming the " +
-				"model and effort with the most spend in its transcript, or in Antigravity its routed entry. In Claude Code, run it outside any `sh -c` script " +
-				"with quest setup's hook installed. Fails outside an agent session, without token-max, or when the " +
-				"session cannot be told apart.\n\n" +
-				`${DOCS}/routing.md`,
-		)
-		.addOption(new Option("--claude-session <id>").argParser(nonEmpty).hideHelp())
-		.action((options: { claudeSession?: string }) => {
-			const writer = sessionWriter(invokingSession(process.env, options.claudeSession), {
-				env: process.env,
-				home: homedir(),
-				sessions: runTokenMax,
-			});
-			print(implementerLine(writer));
-=======
-/** Register `quest writer`. */
-export function registerWriter(cli: Cli): void {
-	const { claimDependencies, print, printJson, program, pulls, settle } = cli;
-	program
-		.command("writer")
-		.summary("Print the writer A/B arm entry an iterate of an armed PR runs, as Kixel Quest records it")
-		.description(
-			"Print the entry an iterate of <pr> runs when the PR's writer ran a writer A/B cohort that still " +
-				"runs, as Kixel Quest records it. Fails when none did; run the first entry of quest models <size> " +
-				"that can run then.\n\n" +
-				`Reads the server ${INGEST_URL} names with the token in ${INGEST_TOKEN}, or both from ` +
-				"$XDG_CONFIG_HOME/quest/ingest.json when neither is set. Prints harness, model, effort, arm, and cohort, tab-separated. Uses GH_TOKEN, GITHUB_TOKEN, " +
-				"or gh auth token.\n\n" +
-				`${DOCS}/routing.md`,
-		)
-		.argument("<pr>", PR_ARGUMENT)
-		.addArgument(new Argument("<size>", "The iterate's size").choices(SIZES))
-		.addOption(new JsonOption(iterateOutput, "Print one JSON object"))
-		.action((value: string, _size: Size, options: { json?: boolean }) => {
-			const work = (async () => {
-				const [pull] = (await pulls([value])) as [PullRequest];
-				const { id } = await currentRepository(new GitHub(claimDependencies().github()), pull);
-				const writers = await readPullWriters({ repositoryId: id, number: pull.number }, { env: process.env, fetch });
-				if (writers === null)
-					throw new Error(`Kixel Quest records no writer for ${pull.owner}/${pull.repo}#${pull.number}`);
-				return iterateEntry(writers);
-			})();
-			settle(work, (entry) => {
-				if (options.json) printJson(iterateOutput, entry);
-				else print([entry.harness, entry.model, entry.effort, entry.arm, entry.cohort].join("\t"));
-			});
->>>>>>> origin/main
-		});
-}
-
 /** Register `quest query`. */
 export function registerQuery(cli: Cli): void {
 	const { out, program, settle } = cli;

@@ -5,7 +5,6 @@ import { SIZES, type Size } from "@kixel-ai/quest-core/doc";
 import type { PullRequest } from "@kixel-ai/quest-core/forge";
 import { ARMS, type Routing } from "@kixel-ai/quest-core/record";
 import { ASK_FIRST_GATES } from "@kixel-ai/quest-core/reviews";
-<<<<<<< HEAD
 import { GitHub } from "@kixel-ai/quest-github/client";
 import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import { Argument, Option } from "commander";
@@ -13,16 +12,6 @@ import { OWN_REVIEW, runsFromCheckout, runsFromHead } from "../ci/own-build";
 import { currentRepository } from "../pr/claims";
 import { iterateWriters } from "../pr/writers";
 import { skip } from "../review/errors";
-=======
-import { readSnapshots } from "@kixel-ai/quest-github/hold";
-import { failedSince } from "@kixel-ai/quest-github/review-trust";
-import { pullRequestStatuses } from "@kixel-ai/quest-github/status";
-import { s } from "@kixel-ai/quest-protocol/schema";
-import { Argument, Option } from "commander";
-import { OWN_REVIEW, runsFromCheckout, runsFromHead } from "../ci/own-build";
-import { covered } from "../review/covered";
-import { ReviewerUnavailableError, ReviewInputError, ReviewOutageError, skip } from "../review/errors";
->>>>>>> origin/main
 import { REVIEW_HARNESSES, type ReviewHarness } from "../review/harness";
 import { readiness, reviewerEntries, reviewersOutput } from "../review/host";
 import {
@@ -104,10 +93,7 @@ const runOutput = s.object({
 	next: s.string(),
 });
 
-/** What `--if-needed` prints when no round runs: why the head is covered, and the next step. */
-const coveredOutput = s.object({ covered: s.string(), next: s.string() });
-
-const reviewOutput = s.union(runOutput, coveredOutput, reviewersOutput);
+const reviewOutput = s.union(runOutput, reviewersOutput);
 
 /** Register `quest models`. */
 export function registerModels(cli: Cli): void {
@@ -210,29 +196,17 @@ export function registerModels(cli: Cli): void {
 /** Register `quest review`. */
 export function registerReview(cli: Cli): void {
 	const {
-<<<<<<< HEAD
 		asJson,
 		claimDependencies,
 		fail,
 		flushRecords,
 		out,
-=======
-		claimDependencies,
-		flushRecords,
-		out,
-		outcome,
->>>>>>> origin/main
 		postingDeps,
 		print,
 		printJson,
 		program,
-<<<<<<< HEAD
 		root,
 		settle,
-=======
-		readDeps,
-		root,
->>>>>>> origin/main
 		warn,
 	} = cli;
 	program
@@ -249,9 +223,6 @@ export function registerReview(cli: Cli): void {
 				"each finding, then checks those and what changed, skipping the second reviewer while the " +
 				"diff touches no file it has not read, unless the PR is a contributor's or changes " +
 				"workflows, actions, or CODEOWNERS. High and medium findings hold the head; notes do not.\n\n" +
-				"--if-needed first asks whether a round is due. None is when a review with nothing open or flagged " +
-				"counts on the pushed head, or when a writer's PR that touches no workflow or action has since gained only " +
-				"documentation, or comments that leave its compiled code as it was.\n\n" +
 				"The last line names your next step:\n" +
 				"  next respond   Fix or refute the findings, then run again with --responses\n" +
 				"  next escalate  Rounds stopped converging: ask the maintainer before another\n" +
@@ -288,12 +259,6 @@ export function registerReview(cli: Cli): void {
 		)
 		.option("--responses <file>", "The author's responses to the last round's findings; - reads stdin")
 		.option("--new", "Start a new review session instead of resuming the branch's")
-		.addOption(
-			new Option(
-				"--if-needed",
-				"Run no round when a review counts on the pushed head, or only trivial edits follow one",
-			).conflicts(["new", "responses", "accept"]),
-		)
 		.option(
 			"--branch <name>",
 			"Branch whose review session to continue, instead of the checked-out one or its upstream",
@@ -319,7 +284,6 @@ export function registerReview(cli: Cli): void {
 				size?: Size;
 				responses?: string;
 				new?: boolean;
-				ifNeeded?: boolean;
 				accept?: string;
 				json?: boolean;
 			}) => {
@@ -327,8 +291,7 @@ export function registerReview(cli: Cli): void {
 					const read = ["reviewers", "json"];
 					if (Object.entries(options).some(([name, value]) => value !== undefined && !read.includes(name)))
 						throw new UsageError("--reviewers runs no reviewer, so it takes only --json");
-<<<<<<< HEAD
-					settle(readiness(process.env), (harnesses) => {
+					settle(readiness(process.env, out.transport), (harnesses) => {
 						const reviewers = reviewerEntries();
 						if (options.json) return printJson(reviewersOutput, { reviewers, harnesses });
 						for (const e of reviewers) print(`reviewer ${e.harness} ${e.model} ${e.effort}`);
@@ -337,23 +300,6 @@ export function registerReview(cli: Cli): void {
 								`harness ${h.harness} ${h.state}${h.state === "ready" ? "" : ` ${h.error.replace(/\s+/g, " ").trim()}`}`,
 							);
 					});
-=======
-					outcome.pending = readiness(process.env, out.transport).then(
-						(harnesses) => {
-							const reviewers = reviewerEntries();
-							if (options.json) printJson(reviewersOutput, { reviewers, harnesses });
-							else {
-								for (const e of reviewers) print(`reviewer ${e.harness} ${e.model} ${e.effort}`);
-								for (const h of harnesses)
-									print(
-										`harness ${h.harness} ${h.state}${h.state === "ready" ? "" : ` ${h.error.replace(/\s+/g, " ").trim()}`}`,
-									);
-							}
-							return 0;
-						},
-						(error) => reviewFailure(cli, error),
-					);
->>>>>>> origin/main
 					return;
 				}
 				const accept = options.accept?.replace(/\s+/g, " ").trim();
@@ -393,21 +339,6 @@ export function registerReview(cli: Cli): void {
 					const selected =
 						options.pr === undefined ? undefined : await selectPull(root(), options.pr, options.base, deps);
 					const github = { ...deps, selected };
-					if (options.ifNeeded) {
-						const named = ({ repository, number }: { repository: string; number: number }) => {
-							const [owner, repo] = repository.split("/") as [string, string];
-							return { owner, repo, number };
-						};
-						const why = await covered(
-							root(),
-							options,
-							github,
-							async (pull) => (await pullRequestStatuses([named(pull)], await readDeps(named(pull))))[0]!,
-							async (pull, reviewed) => failedSince(await deps.reader(named(pull)), named(pull), reviewed),
-							async (pull) => (await readSnapshots(await deps.reader(named(pull)), [named(pull)]))[0]!.body,
-						);
-						if (why !== null) return { covered: why };
-					}
 					// Decided once, before the round: a PR's own build never records its own review, whatever it finds.
 					const own =
 						runsFromCheckout(root(), out.entry) || (selected !== undefined && runsFromHead(selected.head, out.entry));
@@ -445,24 +376,12 @@ export function registerReview(cli: Cli): void {
 					);
 					return { reviewed, own, github };
 				};
-<<<<<<< HEAD
 				settle(
 					run().catch((error: unknown) => {
 						queueStarted(null);
 						throw error;
 					}),
 					async ({ reviewed, own, github }) => {
-=======
-				outcome.pending = run().then(
-					async (ran) => {
-						if ("covered" in ran) {
-							const next = `next done: no round ran, since ${ran.covered}`;
-							if (options.json) printJson(coveredOutput, { covered: ran.covered!, next });
-							else print(next);
-							return 0;
-						}
-						const { reviewed, own, github } = ran;
->>>>>>> origin/main
 						const { rounds, tallies, skipped } = reviewed;
 						// The rounds are saved in their sessions either way, so their report prints before a failed record.
 						let record: Recorded | undefined;

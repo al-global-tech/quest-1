@@ -3,13 +3,18 @@
 import type { FileChange, PullFiles, PullTriage, Repository } from "@kixel-ai/quest-core/forge";
 import { type HoldEnds, isHoldLabel } from "@kixel-ai/quest-core/hold";
 import { afkUnsure, handBackWaits, handedBack } from "@kixel-ai/quest-core/pr-body";
-<<<<<<< HEAD
-import { eachPull } from "./batch";
-=======
 import { type IdleFacts, idleReason } from "@kixel-ai/quest-core/pr-policy";
->>>>>>> origin/main
+import { eachPull } from "./batch";
 import { appOf, contextOutcome, latestContexts } from "./checks";
-import { array, type GitHubReader, type ObjectValue, object, repositoryPath, string } from "./client";
+import {
+	array,
+	ChangedWhileReading,
+	type GitHubReader,
+	type ObjectValue,
+	object,
+	repositoryPath,
+	string,
+} from "./client";
 import { history, recursiveTree } from "./history";
 import { abandoned, HOLD_FIELDS, heldPull } from "./hold";
 import { IDLE_WORK, idleSince } from "./idle";
@@ -275,7 +280,7 @@ async function pullFiles(
 		node = object(object(live.repository).pullRequest);
 		[ended] = (await abandoned([heldPull(node)], ends)) as [boolean];
 		if (node.headRefOid === state.headSha && node.baseRefOid === baseSha) return { ...pull, ...changed(found) };
-		if (attempt > 0) throw new Error("changed while listing files");
+		if (attempt > 0) throw new ChangedWhileReading("changed while listing files");
 	}
 }
 

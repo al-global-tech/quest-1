@@ -4,11 +4,7 @@ import { CommanderError } from "commander";
 import { registerContext, registerGuide, registerHook, registerSkill } from "./commands/agent";
 import { argumentBoundary } from "./commands/arguments";
 import { registerCache, registerChanged, registerCi, registerFmt, registerGate, registerTest } from "./commands/ci";
-<<<<<<< HEAD
-import { type Cli, createCli, type Output } from "./commands/cli";
-=======
-import { type Cli, createCli, HELP_COMMAND, type Output, UsageError } from "./commands/cli";
->>>>>>> origin/main
+import { type Cli, createCli, HELP_COMMAND, type Output } from "./commands/cli";
 import { registerInit, registerSetup, registerUninstall, registerUpgrade } from "./commands/install";
 import {
 	registerIterate,
@@ -17,7 +13,6 @@ import {
 	registerReady,
 	registerRelease,
 	registerStatus,
-	registerTakeover,
 	registerWait,
 } from "./commands/pr";
 import {
@@ -33,51 +28,7 @@ import {
 } from "./commands/quest";
 import { registerModels, registerReview } from "./commands/review";
 import { registerSchema } from "./commands/schema";
-<<<<<<< HEAD
-import { registerImplementer, registerQuery, registerRecords } from "./commands/telemetry";
-import { heal } from "./quest/setup";
-
-/** Every command, in the order help lists them. */
-export const COMMANDS: ((cli: Cli) => void)[] = [
-	registerGate,
-	registerTest,
-	registerChanged,
-	registerFmt,
-	registerCache,
-	registerCheck,
-	registerUpgrade,
-	registerUnblocked,
-	registerWaiting,
-	registerNext,
-	registerLoop,
-	registerStart,
-	registerWait,
-	registerStatus,
-	registerIterate,
-	registerReady,
-	registerMerge,
-	registerRelease,
-	registerPr,
-	registerModels,
-	registerImplementer,
-	registerQuery,
-	registerCi,
-	registerRecords,
-	registerReview,
-	registerMv,
-	registerRm,
-	registerResolve,
-	registerGuide,
-	registerContext,
-	registerSkill,
-	registerSchema,
-	registerSetup,
-	registerHook,
-	registerInit,
-	registerUninstall,
-];
-=======
-import { registerQuery, registerRecords, registerWriter } from "./commands/telemetry";
+import { registerQuery, registerRecords } from "./commands/telemetry";
 import { heal } from "./quest/setup";
 
 /** Every command by the workflow it serves, in the order help lists them: a newcomer's first, Quest's own plumbing last. */
@@ -97,7 +48,6 @@ const GROUPS: Record<string, ((cli: Cli) => void)[]> = {
 		registerReview,
 		registerReady,
 		registerMerge,
-		registerTakeover,
 		registerRelease,
 		registerStatus,
 		registerWait,
@@ -109,7 +59,6 @@ const GROUPS: Record<string, ((cli: Cli) => void)[]> = {
 	"Telemetry & plumbing:": [
 		registerQuery,
 		registerRecords,
-		registerWriter,
 		registerLoop,
 		registerHook,
 		registerResolve,
@@ -127,18 +76,12 @@ export function registerCommands(cli: Cli): void {
 	// Last, since each command with subcommands inherits the ungrouped one.
 	cli.program.commandsGroup("Reference:").helpCommand(...HELP_COMMAND);
 }
->>>>>>> origin/main
 
 /** Run the CLI with `argv` (arguments only, no executable). Returns the exit code. */
 export function main(argv: string[], out: Output): number | Promise<number> {
 	const cli = createCli(argv, out);
-<<<<<<< HEAD
 	const { asJson, fail, outcome, program, root } = cli;
-	for (const register of COMMANDS) register(cli);
-=======
-	const { outcome, program, root, warn } = cli;
 	registerCommands(cli);
->>>>>>> origin/main
 
 	// Fresh clones and worktrees get the merge driver from whichever command runs first.
 	program.hook("preAction", (_program, action) => {
