@@ -81,8 +81,10 @@ export function createCli(argv: string[], out: Output) {
 	const printJson = <T>(_output: Schema<T>, value: Immutable<T>): void => print(JSON.stringify(value));
 	/** What each invocation that prints JSON without a `--json` prints, by its words after `quest`, for `quest schema`. */
 	const outputs = new Map<string, Schema<unknown>>();
+	/** Whether the JSON error object is out: it is stderr's last line, so reads still running warn no more. */
+	let reported = false;
 	const warn = (line: string): void => {
-		out.stderr(`quest: ${line}\n`);
+		if (!reported) out.stderr(`quest: ${line}\n`);
 	};
 	// Only the installed CLI starts a flush of itself; under test nothing runs one.
 	const flushRecords = (): void => {
@@ -280,6 +282,7 @@ export function createCli(argv: string[], out: Output) {
 				error: { ...failure, ...(partial !== undefined && { partialState: partial }) },
 			};
 			out.stderr(`${JSON.stringify(envelope)}\n`);
+			reported = true;
 		} else for (const line of failureLines(error)) out.stderr(`${line}\n`);
 		return exit;
 	};

@@ -13,6 +13,7 @@ import {
 	registerReady,
 	registerRelease,
 	registerStatus,
+	registerTakeover,
 	registerWait,
 } from "./commands/pr";
 import {
@@ -48,6 +49,7 @@ const GROUPS: Record<string, ((cli: Cli) => void)[]> = {
 		registerReview,
 		registerReady,
 		registerMerge,
+		registerTakeover,
 		registerRelease,
 		registerStatus,
 		registerWait,

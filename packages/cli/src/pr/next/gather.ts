@@ -23,14 +23,15 @@ import {
 	requirements,
 } from "@kixel-ai/quest-github/client";
 import { fileTexts, headFiles, namedPullFiles, openPullFiles } from "@kixel-ai/quest-github/files";
-import { REVIEW_CONTEXT, reviewStatuses, writerComments } from "@kixel-ai/quest-github/review-trust";
+import { failedSince, REVIEW_CONTEXT, reviewStatuses, writerComments } from "@kixel-ai/quest-github/review-trust";
 import { pullRequestStatuses } from "@kixel-ai/quest-github/status";
 import type { ReviewAttempt } from "@kixel-ai/quest-protocol/pr-state";
 import { attemptStall } from "../../review/stall";
-import { git } from "../../sys/git";
+import { trivialEdits } from "../../review/trivial";
+import { GitError, git } from "../../sys/git";
 import { isCachedRunawaySession } from "../../telemetry/health";
 import { type PrStateDependencies, pullStates, type PullState as RecordedPull } from "../../telemetry/pr-state";
-import { type ClaimDependencies, held, same, type Upstream, upstreamTip } from "../claims";
+import { type ClaimDependencies, ensure, held, same, type Upstream, upstreamTip } from "../claims";
 import { landingCheck } from "../landed";
 import { checkWaits } from "../liveness";
 import { compactions, currentSession, spentLoop } from "../loop";
@@ -60,6 +61,8 @@ export interface PullState {
 	recorded: RecordedPull | null;
 	/** Its status for its action to carry, read even when the sweep settles it; only for a PR asked for by name. */
 	shown?: Status;
+	/** Whether every edit since a stale review is proven trivial, so the review still covers the head. */
+	trivial: boolean;
 	/** Why its failing review stopped converging since a writer last commented, or null while it has not. */
 	stall: string | null;
 }
@@ -211,7 +214,7 @@ export async function gather(
 				const tip = branch === defaultBranch ? base : upstreamTip(root, up.git, branch);
 				const manifest = git(root, ["ls-tree", "--full-tree", "--name-only", tip, MANIFEST_FILE]);
 				const optOut = autoMergeOptOut(manifest === "" ? null : git(root, ["show", `${tip}:${MANIFEST_FILE}`]));
-				return [branch, { resolvesThreads, workflows: workflowsAt(root, tip), optOut, parkable }] as const;
+				return [branch, { resolvesThreads, workflows: workflowsAt(root, tip), optOut, parkable, tip }] as const;
 			}),
 		),
 	]);
@@ -254,6 +257,25 @@ export async function gather(
 			}),
 		),
 	);
+	/** Proven on the commits themselves, fetched when missing; one GitHub no longer serves proves nothing, nor does a review a later round failed. */
+	const trivial = async (sweep: PullFiles) => {
+		const { head, author, reviewRecord: record } = status.get(sweep.number) ?? {};
+		const tip = required.get(sweep.base!)?.tip;
+		if (!head || !tip || author?.access !== "write" || !record?.localReview || record.state !== "stale") return false;
+		try {
+			for (const sha of [record.head, head]) ensure(root, up.git, sha);
+		} catch (error) {
+			if (error instanceof GitError) return false;
+			throw error;
+		}
+		return (
+			trivialEdits(root, record.head, head, tip) &&
+			!(await failedSince(reader, { ...repository, number: sweep.number }, record.head))
+		);
+	};
+	const trivials = new Map(
+		await Promise.all(unsettled.map(async (each) => [each.number, await trivial(each)] as const)),
+	);
 	const stalls = new Map(
 		await Promise.all(
 			unsettled.map(async ({ number }, index) => {
@@ -270,17 +292,24 @@ export async function gather(
 		push: push === true,
 		docs,
 		prefix,
-		pulls: pulls.map((sweep) => ({
-			sweep,
-			pull: byNumber.get(sweep.number)!,
-			status: settled(sweep) ? null : (status.get(sweep.number) ?? null),
-			...(only && { shown: status.get(sweep.number)! }),
-			waits: handed.get(sweep.url)?.waits ?? [],
-			...(required.get(sweep.base!) ?? { resolvesThreads: false, workflows: [], optOut: null, parkable: false }),
-			routine: routines.get(sweep.number) ?? null,
-			recorded: records.get(sweep.number) ?? null,
-			stall: stalls.get(sweep.number) ?? null,
-		})),
+		pulls: pulls.map((sweep) => {
+			const at = required.get(sweep.base!);
+			return {
+				sweep,
+				pull: byNumber.get(sweep.number)!,
+				status: settled(sweep) ? null : (status.get(sweep.number) ?? null),
+				...(only && { shown: status.get(sweep.number)! }),
+				waits: handed.get(sweep.url)?.waits ?? [],
+				resolvesThreads: at?.resolvesThreads ?? false,
+				workflows: at?.workflows ?? [],
+				optOut: at?.optOut ?? null,
+				parkable: at?.parkable ?? false,
+				routine: routines.get(sweep.number) ?? null,
+				recorded: records.get(sweep.number) ?? null,
+				trivial: trivials.get(sweep.number) ?? false,
+				stall: stalls.get(sweep.number) ?? null,
+			};
+		}),
 		waiting: waiting.filter(({ pr }) => pr === null),
 		claims,
 		...options,
