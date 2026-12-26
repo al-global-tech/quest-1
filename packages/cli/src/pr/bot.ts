@@ -13,9 +13,6 @@ import {
 } from "@kixel-ai/quest-github/client";
 import { headFiles } from "@kixel-ai/quest-github/files";
 
-/** GitHub's changed-file listing stops at this many entries without saying so. */
-const MAX_FILES = 3000;
-
 /** The one bot whose PRs may land unattended. */
 export const DEPENDABOT = "dependabot[bot]";
 
@@ -44,8 +41,6 @@ async function metadata(github: GitHubReader, pr: PullRequest, head: string): Pr
 	const files = pull.changed_files;
 	if (typeof files !== "number" || !Number.isInteger(files) || files < 1)
 		throw new Error(`PR #${pr.number} reports no changed files`);
-	if (files >= MAX_FILES)
-		throw new Error(`PR #${pr.number} changes ${files} files, at or above the ${MAX_FILES} GitHub lists`);
 	return {
 		author: string(object(pull.user).login),
 		base: string(object(pull.base).ref),
@@ -83,12 +78,16 @@ function botCommit(commit: ObjectValue): boolean {
 }
 
 /** Why the PR holds a commit its bot did not make, or null; a listing GitHub cut short throws. */
-async function foreignCommit(github: GitHubReader, pr: PullRequest, expected: number, head: string): Promise<string | null> {
+async function foreignCommit(
+	github: GitHubReader,
+	pr: PullRequest,
+	expected: number,
+	head: string,
+): Promise<string | null> {
 	const commits = await github.all(`${repositoryPath(pr)}/pulls/${pr.number}/commits?per_page=100`);
 	if (commits.length !== expected)
 		throw new Error(`PR #${pr.number} has ${expected} commits, but GitHub listed ${commits.length}`);
-	if (string(commits.at(-1)?.sha) !== head)
-		throw new Error(`PR #${pr.number} commit listing does not end at ${head}`);
+	if (string(commits.at(-1)?.sha) !== head) throw new Error(`PR #${pr.number} commit listing does not end at ${head}`);
 	const foreign = commits.find((commit) => !botCommit(commit));
 	return foreign === undefined ? null : `${DEPENDABOT} did not make its commit ${string(foreign.sha)}`;
 }

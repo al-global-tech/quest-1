@@ -159,7 +159,9 @@ class Fake {
 			);
 		}
 		if (tail.startsWith("/compare/")) {
-			const pull = this.pulls.find(({ head, pushes }) => tail.endsWith(head) || pushes.some(({ sha }) => tail.endsWith(sha)))!;
+			const pull = this.pulls.find(
+				({ head, pushes }) => tail.endsWith(head) || pushes.some(({ sha }) => tail.endsWith(sha)),
+			)!;
 			return Response.json({
 				status: "ahead",
 				merge_base_commit: { sha: C },

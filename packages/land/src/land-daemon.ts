@@ -132,17 +132,10 @@ export function save(path: string, value: unknown, backup = false): void {
 	}
 }
 
-/** The own queue's state, the one file kept with a backup: losing it would forget a landing in progress. */
+/** Durable state kept with backups: losing either can repeat or abandon a landing. */
 export const QUEUE_STATE = "queue.json";
 /** The state files a daemon rebuilds from GitHub, at worst repeating a comment, a filing, or an alert. */
-const CACHES = [
-	"watch.json",
-	"queue-checks.json",
-	"runner-health.json",
-	"red.json",
-	"landing.json",
-	"alerts.json",
-];
+const CACHES = ["watch.json", "queue-checks.json", "runner-health.json", "red.json", "landing.json", "alerts.json"];
 /** State whose loss could repeat a landing, so an unreadable file must restore its backup or stop the daemon. */
 const DURABLE = [QUEUE_STATE, "dependabot.json"];
 
@@ -160,7 +153,7 @@ function readable(path: string): boolean {
 /**
  * Set aside each state file in `state` a disk failure left unreadable, as `<name>.corrupt`, so one never fails every
  * pass of every restart: a cache starts afresh, and the queue goes back to its backup. A queue whose backup is
- * unreadable too fails, since starting it afresh could abandon a landing half done.
+ * unreadable too fails, since starting either afresh could repeat or abandon a landing.
  */
 export function recoverState(state: string, warn: (line: string) => void): void {
 	for (const name of [...DURABLE, ...CACHES]) {

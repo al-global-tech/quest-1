@@ -56,16 +56,6 @@ beforeEach(() => {
 				base: { ref: now.base },
 			});
 		}
-		if (url.pathname === `${PULL}/files`) {
-			listed = true;
-			const page = Number(url.searchParams.get("page") ?? 1);
-			const more = page * 100 < fake.files.length;
-			return Response.json(fake.files.slice((page - 1) * 100, page * 100), {
-				headers: more
-					? { link: `<https://api.github.com${PULL}/files?per_page=100&page=${page + 1}>; rel="next"` }
-					: {},
-			});
-		}
 		if (url.pathname === `${PULL}/commits`)
 			return Response.json(
 				fake.commits.map(({ author, committer, verified }, index) => ({
@@ -121,7 +111,7 @@ async function fails(change: Partial<Fake>, message: string) {
 }
 
 describe("dependabot", () => {
-	test("lands an update, reading every page of files", () =>
+	test("lands an update below GitHub's compare limit", () =>
 		lands({ files: Array.from({ length: 250 }, (_, index) => ({ filename: `crates/${index}/Cargo.toml` })) }));
 
 	test.each([".github/workflows/ci.yml", ".github/actions/setup/action.yml", ".GitHub/Workflows/ci.yml"])(
@@ -175,6 +165,5 @@ describe("fails closed on", () => {
 	test("a short listing", () => fails({ count: 2 }, "changes 2 files, but GitHub listed 1"));
 	test("a short commit listing", () => fails({ commitCount: 251 }, "has 251 commits, but GitHub listed 1"));
 	test("a stale commit listing", () => fails({ commitHead: "b".repeat(40) }, "commit listing does not end"));
-	test("3,000 files", () => fails({ count: 3000 }, "at or above the 3000"));
 	test("no files", () => fails({ count: 0 }, "no changed files"));
 });

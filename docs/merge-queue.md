@@ -154,11 +154,12 @@ that directory, so watchers never touch each other's.
 
 Each state file is replaced atomically and flushed to disk. If one is still
 unreadable at startup, the watcher moves it to `<name>.corrupt` and warns.
-`queue.json` then goes back to its backup, `queue.json.prev`. A cache
-(`watch.json`, `queue-checks.json`, `runner-health.json`, `red.json`,
-`landing.json`, `alerts.json` or `dependabot.json`) starts afresh, which can repeat a comment,
-filing or alert. The watcher refuses to start when `queue.json` and its backup
-are both unreadable.
+`queue.json` or `dependabot.json` then goes back to its backup, respectively
+`queue.json.prev` or `dependabot.json.prev`. A cache (`watch.json`,
+`queue-checks.json`, `runner-health.json`, `red.json`, `landing.json` or
+`alerts.json`) starts afresh, which can repeat a comment, filing or alert. The
+watcher refuses to start when either durable state file and its backup are both
+unreadable.
 
 Removal logs, and the records of closed PRs, are deleted a week after their
 last write.
