@@ -35,6 +35,7 @@ export const TRIAGE_BLOCKERS = [
 	"abandoned_hold",
 	"afk_unsure",
 	"auto_merge_off",
+	"auto_merge_unverified",
 	"awaiting_pick",
 	"caused_by",
 	"changes_requested",
@@ -98,7 +99,6 @@ export type PrJudgeGate =
 	| "untracked_feature"
 	| "plan_choices"
 	| "flagged_decisions"
-	| "trivial_edits"
 	| "queue_only_checks"
 	| "landing_stopped"
 	| "manual_dequeue"
@@ -197,12 +197,16 @@ export interface PrFacts extends Omit<LandFacts, "unreviewed" | "uncleared" | "t
 
 /** What `triage` needs of an open PR beyond {@link PrFacts}. */
 export interface TriageFacts extends Omit<PrFacts, "state"> {
+	/** Auto-merge as {@link IdleFacts} has it, with when it was enabled. */
+	autoMerge: Pick<NonNullable<Status["autoMerge"]>, "enabledAt" | "head"> | null;
 	/** The paths it changes. */
 	files: readonly string[];
 	/** Who is asking, and whether they can push. */
 	viewer: { login: string; push: boolean };
 	/** Why its failing review stopped converging since a writer last commented, or null while it has not. */
 	stall: string | null;
+	/** Every edit since a stale review is proven trivial and no later round failed, so it still covers the head. */
+	trivial: boolean;
 	/** What parking a draft its waits have long blocked comes to: running it, or waiting for the PR already doing so. */
 	parking: { code: "stale_blocked_draft" | "parking"; detail: string } | null;
 }
@@ -425,7 +429,14 @@ export function evaluatePr(
 		...facts,
 	});
 	if (mode === "triage") {
-		return { idleReason: idle, judge: [], decidable: false, waits: [], ...triage(facts as TriageFacts) };
+		const verdict = triage(facts as TriageFacts);
+		const { autoMerge } = facts as TriageFacts;
+		// GitHub keeps auto-merge through a push, so the fix could land on a pick made for an older head.
+		if (autoMerge?.head === null && (verdict.action === "dispatch_iterate" || verdict.action === "ask_human")) {
+			const detail = `on since ${autoMerge.enabledAt} for a head GitHub has not named; disable it before pushing`;
+			verdict.blockers = [...verdict.blockers, blocker("auto_merge_unverified", detail)];
+		}
+		return { idleReason: idle, judge: [], decidable: false, waits: [], ...verdict };
 	}
 	const blockers =
 		mode === "cli_auto_enqueue"
@@ -524,7 +535,15 @@ function triage(facts: TriageFacts): Triage {
 	const { body, author, waits, viewer, reviewRecord: record, landingStopped: stopped, afkUnsure = 0 } = facts;
 	if (LAND_GATES.head_moved(facts))
 		return { action: "wait", blockers: [blocker("head_moved", `now ${facts.head}; run quest next again`)] };
-	if (queued(facts)) return { action: "wait", blockers: [blocker("queued")] };
+	const findings = facts.checks.failing.some(({ name }) => name === REVIEW_CONTEXT);
+	const threads = facts.resolvesThreads ? facts.threads : [];
+	const requested = LAND_GATES.changes_requested(facts);
+	const unsure = LAND_GATES.afk_unsure(facts);
+	const blocked = findings || requested !== null || facts.signals.length > 0 || threads.length > 0 || unsure !== null;
+	// Auto-merge on a head GitHub has not named may be on an older one, so its pick hides nothing that blocks this one.
+	const unverified = facts.autoMerge?.head === null;
+	if (queued(facts) && !(facts.mergeQueue === null && unverified && blocked))
+		return { action: "wait", blockers: [blocker("queued")] };
 	if (held(facts) && !facts.abandoned) {
 		const [hold] = facts.holds;
 		const since = hold
@@ -534,8 +553,6 @@ function triage(facts: TriageFacts): Triage {
 	}
 
 	const broken = failing(facts.checks).filter(({ name }) => name !== REVIEW_CONTEXT);
-	const findings = facts.checks.failing.some(({ name }) => name === REVIEW_CONTEXT);
-	const threads = facts.resolvesThreads ? facts.threads : [];
 	const faults = [
 		...(facts.mergeable === "conflicting" ? [blocker("conflict")] : []),
 		...(broken.length ? [blocker("failed_checks", named(broken))] : []),
@@ -604,7 +621,6 @@ function triage(facts: TriageFacts): Triage {
 			: { action: "wait", blockers: [blocker("outside_wait"), ...faults], judge: ["wait_cleared"], waits };
 	}
 
-	const requested = LAND_GATES.changes_requested(facts);
 	if (faults.length > 0 || (requested !== null && facts.threads.length > 0))
 		return iterate(
 			...faults,
@@ -612,6 +628,9 @@ function triage(facts: TriageFacts): Triage {
 			...(counted ? [] : [unread === null ? blocker("missing_review") : blocker("review_unverified", unread)]),
 		);
 	if (requested !== null) return ask({ ...requested, detail: "every finding is settled" });
+
+	// That auto-merge could land it once its checks pass, so this cannot wait for them.
+	if (unsure !== null && unverified) return ask(unsure);
 
 	const pending = facts.checks.pending.filter(({ required }) => required);
 	if (pending.length) return { action: "wait", blockers: [blocker("checks_pending", named(pending))] };
@@ -629,9 +648,9 @@ function triage(facts: TriageFacts): Triage {
 	const edits = record?.localReview === true && record.state === "stale" && !parks;
 	if (!counted && !edits && !parks) return review(blocker("missing_review"));
 	// A protected path takes a new review for every edit, trivial or not.
-	if (edits && (!writer || protectedHits(facts.files).length > 0)) return review(blocker("stale_review", record.head));
+	if (edits && !(writer && facts.trivial && protectedHits(facts.files).length === 0))
+		return review(blocker("stale_review", record.head));
 
-	const unsure = LAND_GATES.afk_unsure(facts);
 	if (unsure !== null) return ask(unsure);
 	const listed = writer && listsReview(body);
 	const flagged = (facts.decisions !== "clear" && !parks) || listed;
@@ -680,7 +699,6 @@ function triage(facts: TriageFacts): Triage {
 			...untracked,
 			...(planning && routine !== "plan" ? (["plan_choices"] as const) : []),
 			...(flagged && !settlesReview(body) ? (["flagged_decisions"] as const) : []),
-			...(edits ? (["trivial_edits"] as const) : []),
 			...(expected.some(({ runs }) => runs === "unknown") ? (["queue_only_checks"] as const) : []),
 			...unanswered,
 		],
