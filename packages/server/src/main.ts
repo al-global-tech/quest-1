@@ -34,6 +34,7 @@ import { dashboard } from "../dashboards/server";
 import { access, type Verify } from "./access";
 import type { IngestConfig } from "./admission";
 import { brokerTokens, ingestTokens, queueSenders, tokenDigests } from "./auth";
+import { breakageSync } from "./breakages";
 import { lookups } from "./culprits";
 import {
 	disabledStreams,
@@ -152,9 +153,10 @@ if (import.meta.main) {
 			)
 		: null;
 	const culprits = gh ? lookups(db, gh.pull) : null;
+	const breakages = culprits && breakageSync(db, () => void culprits.schedule());
 	const redelivery: Recovery | null = gh ? recovery(gh.app) : null;
 	const webhook: Webhook | undefined =
-		gh && repositories && culprits
+		gh && repositories && culprits && breakages
 			? {
 					secret: required("GITHUB_WEBHOOK_SECRET"),
 					db,
@@ -162,6 +164,7 @@ if (import.meta.main) {
 					resolve: gh.resolve,
 					tagCommit: gh.tagCommit,
 					culprits: () => void culprits.schedule(),
+					breakages: () => void breakages.schedule(),
 					onRef: refEvents(db, gh.tip, async (repository, sha, at, id) =>
 						snapshot(db, repository, sha, at, await gh.token(id)),
 					),
@@ -195,6 +198,7 @@ if (import.meta.main) {
 				canPush: gh?.canPush,
 				readToken: gh?.readToken,
 				queueSenders: senders,
+				landed: () => void breakages?.schedule(),
 				tokens,
 				brokerTokens: brokers,
 				taskCacheTokens,
@@ -203,7 +207,7 @@ if (import.meta.main) {
 			},
 		}),
 	});
-	const loops = [redelivery, repositories, culprits].filter((loop) => loop !== null);
+	const loops = [redelivery, repositories, culprits, breakages].filter((loop) => loop !== null);
 	for (const loop of loops) loop.start();
 	const signals = ["SIGTERM", "SIGINT"] as const;
 	const exit = async () => {
