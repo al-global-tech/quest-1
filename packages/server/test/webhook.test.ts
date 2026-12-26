@@ -621,10 +621,10 @@ test("a reference admitted after its fix merged has its culprit read once, as th
 	// Neither the name nor its repository is known yet, so the reference is pending and nothing is read.
 	expect(read()).toEqual([]);
 	await admit(db, culprit);
-	expect((await deliver("installation_repositories", Buffer.from("{}"), "deferred-seed")).status).toBe(204);
+	expect((await deliver("installation_repositories", MEMBERSHIP, "deferred-seed")).status).toBe(204);
 	await synced();
 	expect((await deliver("pull_request", merged, "deferred")).status).toBe(204);
-	expect((await deliver("installation_repositories", Buffer.from("{}"), "deferred-seed-again")).status).toBe(204);
+	expect((await deliver("installation_repositories", MEMBERSHIP, "deferred-seed-again")).status).toBe(204);
 	await synced();
 	expect(read()).toEqual([`${id}#4`]);
 	expect(
