@@ -146,10 +146,18 @@ and was posted by the asking token's own person. The server first asks GitHub
 whether that person can push to every repository named. One it does not serve, or
 they cannot push to, refuses the whole batch with HTTP 403, and an unanswered
 check with 503. `quest status` and the commands that take a PR read whether its
+<<<<<<< HEAD
 hold ended there, `quest models --pr` its writers, and `quest review` its
 review level. They need only the ingest token, never the query token.
+=======
+hold ended there, `quest writer` its writers, and `quest review` its
+review level and open findings. They need only the ingest token, never the query token.
+>>>>>>> origin/main
 
-Each `progress` entry's `replay` is the PR's latest passing review, for another
+Each `progress` entry's `attempts` are its runs, oldest first. One whose `ordered` is
+false had no review status to order it, so it sorts last whatever ran after it.
+
+Each entry's `replay` is the PR's latest passing review, for another
 host to recognize the same change by. It holds the reviewed `head`, `mergeBase`,
 `baseRef`, and `level`, a `diffDigest` and `rulesDigest`, and the `decisions` and
 `askFirst` gates it recorded. `diffDigest` is the SHA-256 of the raw diff, and
@@ -242,7 +250,7 @@ a pass runs token-max and reads GitHub. The background flush is the scheduler: o
 from the others and waits out the interval. Run by hand or from a timer,
 `quest records flush` makes at most one pass and never waits for the next: when one is
 running or started less than 15 minutes ago, it says so, leaves its request for a later flush, and
-exits 0. Queued sending scans transcripts at most once per destination,
+exits 0. After a pass that failed, or left a repository backing off, it doesn't wait out the 15 minutes. Queued sending scans transcripts at most once per destination,
 from its earliest eligible session start. A separate OS lock keeps passes from overlapping,
 which a [backfill](#session-records) also waits for and holds. The scheduler exits once no stop queued since its
 last pass, resend, or partly read transcript asks for another pass, so a queued
@@ -283,10 +291,11 @@ waits) logged since the last to `/ingest/host-metrics`, as
 only the `spec` fields Node reports on every OS and no rollups, cache scrapes, or
 cache savings, which only an older `quest` sent. Each entry's `repository` is kept only when the
 ingest server's `GET /ingest/repositories` lists it, read as each pass posts,
-and nulled otherwise, or for every entry when that list cannot be read.
+and nulled otherwise. While that list cannot be read, nothing is posted. The flush says how many malformed or
+expired log lines it skipped.
 `quest records flush` samples no OS or cache-server metrics.
 Gate runs leave every resource null, since the gate measures none. Uploads stay queued under
-`$XDG_STATE_HOME/quest/records/host-metrics` through an outage, a 403, a 404, or a 5xx,
+`$XDG_STATE_HOME/quest/records/host-metrics` through an outage, an unreadable repository list, a 403, a 404, or a 5xx,
 backing off from a minute to six hours, and entries older than a week are
 dropped. A 401 stops uploads until the token changes, which sends what stayed queued.
 
@@ -302,17 +311,23 @@ never moves its sessions. A fork review reads its PRs under the name
 GitHub gives that ID when it is sent, so a fork renamed while it waits keeps its
 own PRs; one whose fork GitHub no longer shows is dropped, and the next stop
 says so once.
-Breakages are left to Kixel Quest, which reads each merged PR's `## Caused by`
-from the body it indexes, so a Kixel Quest that predates that index records none.
-Each upload is checked with `parseUpload` before it is posted. A 2xx clears the
-stops it sent. If token-max skipped lines or reported deferred bytes (a line it had not yet
+Breakages are left to Kixel Quest, which reads each landed PR's `## Caused by`
+from its body as it closed, whether GitHub merged it or the merge queue landed
+and closed it. An edit after the landing changes nothing.
+Each record is checked with the server's own parser before it is posted. A 2xx clears the
+stops it sent. A session token-max does not list yet gets one more pass before its stop is dropped and said. If token-max skipped lines or reported deferred bytes (a line it had not yet
 read when it scanned) in a session or its sub-agents, it keeps the stop for one more
 pass so the next upload can replace the partial record. A fully read transcript with unknown
 model pricing clears on the first successful upload. Hooks that fire during a
 pass leave their own entries for the next pass. A 401 stops uploads
 using that credential until it changes, which sends the stops still queued; until then a flush
 drops only those older than 90 days. A 403, which a proxy before the server may answer, is retried
-as any other failure is. A flush drops batches refused with 400 or 413 and the repository group on 422.
+as any other failure is. A batch refused with 400 or 413
+is split until each refused record is alone, so the rest are stored. A record refused alone, or
+by the check before posting, moves to `$XDG_STATE_HOME/quest/records/quarantine/`
+with the reason. The flush and the next stop say so. PR holds refused with 400, 413, or 422
+are split and set aside the same way. Nothing sends or deletes a quarantined file, so remove it once read.
+A 422 drops the repository's group of records.
 Any other failure keeps them queued, and the next stop says so once. A failing
 repository retries on the first flush after its backoff, which starts
 at one minute and doubles up to six hours. A flush checks for a missing token-max again on the next pass.
@@ -334,10 +349,10 @@ reported https://alerts.example/1 against #42
 
 The ID is the reporter's, and a report with the same ID replaces the last. An
 incident stays open, and the store counts open ones apart, until it is
-reported again with `--pr`, or a merged fix names it on its culprit's
-`## Caused by` line, as `(incident https://alerts.example/1)`, in its body at
-merge (for a fix already merged, report it with `--pr` instead): when Kixel
-Quest indexes the merged fix, it records the fix's breakage under the incident's
+reported again with `--pr`, or a landed fix names it on its culprit's
+`## Caused by` line, as `(incident https://alerts.example/1)`, in its body as it
+lands (for a fix already landed, report it with `--pr` instead): when Kixel
+Quest indexes the landed fix, it records the fix's breakage under the incident's
 ID, so it replaces the open one as one record holding the culprit, the fix, and
 the incident. One fix closes several incidents of a
 culprit with a line for each. `--found` is one of `check`, `reviewer`, `queue`,
@@ -396,7 +411,11 @@ for the current PR head), `v_pr_review_rounds` (individual reviewer rounds),
 `v_review_scores` (weekly scores by seat, model and effort with distinct mature PRs
 and 7-day escapes per score), `v_model_cells` (cost, review rounds, first-round findings, and 7-day
 escaped-bug rate by size, role, model, and effort), `v_escaped_bugs`,
-`v_host_health`, `v_sessions`, `v_priced_sessions` (sessions with whether
+`v_host_health`, `v_sessions` (each session once: a resumed Claude Code session keeps
+its latest snapshot, with the routing, experiments, and PRs of the earlier ones, whose
+IDs and roles it lists in `snapshots` and `roles`), `v_pr_writers` (the one harness,
+model, and effort that wrote most of each PR), `v_pr_rounds` (each PR's gating rounds and
+first-round findings), `v_priced_sessions` (sessions with whether
 their price is complete), `v_sized_sessions` (priced sessions with their routed
 size, else their quest's size when they started, else their only PR's size),
 and `v_session_pulls`. The dashboard's Models & Spend tab

@@ -17,7 +17,7 @@
 import { mkdirSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 import { SIZES, type Size } from "@kixel-ai/quest-core/doc";
-import { CLAUDE_ASK, drawExperiment } from "@kixel-ai/quest-core/experiments";
+import { drawExperiment, REVIEW_M_SINGLE_OPUS } from "@kixel-ai/quest-core/experiments";
 import type { Routing } from "@kixel-ai/quest-core/record";
 import type { FindingOutcome } from "@kixel-ai/quest-core/reviews";
 import { securityFinding } from "@kixel-ai/quest-github/review-trust";
@@ -37,6 +37,7 @@ import {
 } from "./errors";
 import type { ReviewHarness } from "./harness";
 import { DIFF_FLAGS, emptyTree, present, rawDiff, requireAttrSource } from "./history";
+import { merged, recordedTurns, recounted, requireAnswers, turnOf } from "./hydrate";
 import { baseRules, questOf } from "./instructions";
 import { seating } from "./lineup";
 import { fill, higher, type ReviewModel, reviewLadder } from "./models";
@@ -55,7 +56,6 @@ import {
 } from "./outcomes";
 import { workspace } from "./process";
 import { BODY_LIMIT, contributorPrompt } from "./prompt";
-import type { Opening } from "./round";
 import {
 	matchesSeat,
 	type Open,
@@ -69,7 +69,8 @@ import {
 	sessionIn,
 	sparable,
 } from "./seats";
-import { floorPlanned, recordedSize, reviewSize, type Sized } from "./size";
+import { floorPlanned, postedFloor, recordedSize, reviewSize, type Sized } from "./size";
+import { sessionStall } from "./stall";
 import { continued, holds, landedFor, reviewState, type Session, type State, samePull } from "./state";
 import {
 	type Change,
@@ -83,6 +84,7 @@ import {
 	type ReviewOptions,
 	type Round,
 	type Spent,
+	sameSeat,
 	type Tally,
 	type Unneeded,
 	unread,
@@ -215,14 +217,39 @@ async function reviewHead(
 			"the branch's review from before its PR opened is not one this head continues; pass --responses to continue it, or --new to start over",
 		);
 	// A PR's own build judges itself and records nothing, so no other host's level holds it.
-	const posted = checked && !options.own ? await deps.level?.(checked) : undefined;
-	const floor = higher(prior?.floor.level ?? SIZES[0], posted ?? SIZES[0]);
+	const progress = checked && !options.own ? ((await deps.progress?.(checked)) ?? null) : null;
+	const posted = postedFloor(progress);
+	const floor = higher(prior?.floor.level ?? SIZES[0], posted.level ?? SIZES[0]);
 	const floorPull = pull ?? prior?.floor.pull;
-	const sessions = options.fresh || prior === undefined ? [] : prior.sessions;
+	const saves = options.fresh || prior === undefined ? [] : prior.sessions;
 	// The last run numbered each session's findings after those of the sessions before it.
-	const opens: Open[] = sessions
-		.flatMap((session) => session.rounds.at(-1)!.findings.map((finding, index) => ({ finding, session, index })))
-		.map((each, i) => ({ ...each, number: i + 1 }));
+	const own = saves
+		.flatMap((session): Omit<Open, "number">[] => {
+			const { findings, head, at } = session.rounds.at(-1)!;
+			const holder = { reviewer: session.reviewer, ...(session.seat && { seat: session.seat }) };
+			return findings.map((finding, index) => ({ finding, holder, copy: copyOf(session, index), head, at }));
+		})
+		.map((each, i): Open => ({ ...each, number: i + 1 }));
+	// The turns this clone ran or settled, which no later run takes findings from again. `--new` drops every recorded one.
+	const turns = new Set([
+		...(prior?.turns ?? []),
+		...(prior?.sessions ?? []).map(({ last }) => turnOf({ ...last, harness: last.reviewer })),
+		...(options.fresh ? recordedTurns(progress) : []),
+	]);
+	const elsewhere =
+		pull === undefined || options.fresh || options.accept !== undefined
+			? { opens: own, settled: [], added: [] }
+			: merged(progress, pull, own, turns, contributor !== null);
+	const { opens } = elsewhere;
+	if (opens.length > 0 && (elsewhere.settled.length > 0 || elsewhere.added.length > 0))
+		requireAnswers(opens, options.responses, `${statePath}.shown`);
+	for (const { copy } of elsewhere.added) turns.add(turnOf(copy!));
+	// A session whose every finding another host settled leaves none for its seat.
+	const sessions = saves.map((session) => {
+		const { reviewer, seat } = session;
+		const gone = elsewhere.settled.filter(({ holder }) => sameSeat(holder, { reviewer, seat })).length;
+		return gone > 0 && gone === session.rounds.at(-1)!.findings.length ? relieved(session) : session;
+	});
 	// A login or a missing CLI rules out its harness's every model; a usage limit only the model that hit it.
 	const down = new Map<ReviewHarness, ReviewerUnavailableError>();
 	// Models passed over this run, which no later seat falls to.
@@ -250,11 +277,21 @@ async function reviewHead(
 
 	const { files, rules, guarded, docsOnly } = baseRules(root, baseSha, mergeBase, head);
 	const both = contributor !== null || guarded;
+	/** The PR's arm of the single-seat pilot at level `at`, or null when it is not enrolled. */
+	const drawn = (at: Size) =>
+		drawKey !== undefined && writerPR && !both && !docsOnly && REVIEW_M_SINGLE_OPUS.sizes.some((size) => size === at)
+			? drawExperiment(REVIEW_M_SINGLE_OPUS, drawKey)
+			: null;
+	// A PR two seats already reviewed, as before the pilot or while guarded, keeps both whatever its arm.
+	const twoSeats = posted.twoSeats || (prior?.sessions.some(({ seat }) => seat !== undefined) ?? false);
+	const single = (at: Size) => docsOnly || (!twoSeats && drawn(at) === "B");
+
+	const level = levelAt(sized.size);
+	const arm = drawn(level);
 
 	// Accepting runs no reviewer, so it picks none. Otherwise the flags and missing `--responses` are
 	// checked before any reviewer starts.
-	if (options.accept === undefined)
-		plan(fill(seating(levelAt(sized.size), options, both, docsOnly).ladder, () => true));
+	if (options.accept === undefined) plan(fill(seating(level, options, both, single(level)).ladder, () => true));
 
 	// Digests of content only, so a base that moved without changing them restates nothing.
 	const given = {
@@ -265,7 +302,7 @@ async function reviewHead(
 		rules: digest(
 			JSON.stringify([
 				REVIEW,
-				rules?.text ?? null,
+				rules,
 				DIFF_FLAGS,
 				// The body is shown afresh each round, so editing it restarts no session.
 				contributor === null ? null : contributorPrompt({ login: contributor.login, body: "" }),
@@ -303,12 +340,13 @@ async function reviewHead(
 		dir,
 		diffs: statePath.replace(/\.json$/, ""),
 		env: deps.env,
+		transport: deps.transport,
 		queued,
 	};
 	const base = { ref: baseRef, sha: baseSha };
 	// Sessions `--new` drops take their open findings out of the tallies, since none can settle them.
 	const reset = options.fresh ? dropped(prior) : undefined;
-	const tallies = reset?.tallies ?? prior?.tallies ?? [];
+	const tallies = recounted(reset?.tallies ?? prior?.tallies ?? [], elsewhere);
 	// `--new` drops the sessions, never what the branch already settled.
 	const past = prior?.history ?? [];
 	// What a failed post left, which `--new` keeps too.
@@ -324,6 +362,7 @@ async function reviewHead(
 		tallies: Tally[],
 		history: Past[],
 		pending: FindingOutcome[],
+		acceptedAt = prior?.acceptedAt,
 		{ decisions, askFirst, runSeat }: Pick<State, "decisions" | "askFirst" | "runSeat"> = {
 			decisions: decided,
 			askFirst: tripped,
@@ -335,17 +374,18 @@ async function reviewHead(
 		sessions: kept,
 		tallies,
 		history,
+		...(turns.size > 0 && { turns: [...turns] }),
 		...(pending.length > 0 && { pending }),
 		...(decisions?.length && { decisions }),
 		...(askFirst?.length && { askFirst }),
 		...(runSeat && { runSeat }),
+		...(acceptedAt !== undefined && { acceptedAt }),
 		floor: {
 			level: levelAt(sized.size),
 			head: replay?.head ?? reviewedHead,
 			...(floorPull !== undefined && { pull: floorPull }),
 		},
 	});
-	const level = levelAt(sized.size);
 	// Accepting runs no reviewer: it repeats each reviewer's last round of this diff, whose open findings it accepts.
 	if (options.accept !== undefined) {
 		// Only the last reviewed head can supply a moved acceptance. Never mix seats from different diffs, nor bring back
@@ -396,7 +436,7 @@ async function reviewHead(
 			sized,
 		);
 		const needed = levelAt(acceptSized.size);
-		const required = reviewLadder(needed, both, docsOnly).seats;
+		const required = reviewLadder(needed, both, single(needed)).seats;
 		// Levels can seat as many, so only the level each round ran at shows a higher rung, as after a resize or a lone
 		// run that raised the floor, never reviewed the head with that seat.
 		const below = accepting
@@ -489,13 +529,13 @@ async function reviewHead(
 			recorded: (at) => {
 				const stored =
 					at === null ? sessions : sessions.map((each) => (last.includes(each.last) ? storedOn(each, at) : each));
-				saveState(state(stored, tallies, kept, at === null ? unsent() : []));
+				saveState(state(stored, tallies, kept, at === null ? unsent() : [], Date.now()));
 			},
 		};
 	}
 
-	const lineup = seating(level, options, both, docsOnly);
-	const required = reviewLadder(level, both, docsOnly).seats;
+	const lineup = seating(level, options, both, single(level));
+	const required = reviewLadder(level, both, single(level)).seats;
 	const skipped: Skip[] = [];
 	const messages: string[] = [];
 	const failed = (entry: ReviewModel) => down.get(entry.harness) ?? passedOver.get(canonicalModel(entry.model));
@@ -522,14 +562,12 @@ async function reviewHead(
 	};
 	// A seat's routing names the level whose ladder seated it, and passes over each model ranked above it that could not
 	// run for a reason a record names.
-	const routing = (entry: ReviewModel, opening: Opening): Routing => ({
+	const routing = (entry: ReviewModel): Routing => ({
 		size: level,
 		picked: { harness: entry.harness, model: entry.model, effort: entry.effort },
 		arm: null,
 		cohort: null,
-		...(drawKey &&
-			entry.harness === "claude" &&
-			"full" in opening && { experiments: { [CLAUDE_ASK.id]: drawExperiment(CLAUDE_ASK, drawKey) } }),
+		...(arm !== null && { experiments: { [REVIEW_M_SINGLE_OPUS.id]: arm } }),
 		passed: order.slice(0, Math.max(0, order.indexOf(entry))).flatMap((each) => {
 			const reason = passedReason(failed(each));
 			return reason === null ? [] : [{ harness: each.harness, model: each.model, effort: each.effort, reason }];
@@ -568,6 +606,7 @@ async function reviewHead(
 		source &&
 		source.head !== head &&
 		seats.length === required &&
+		opens.length === 0 &&
 		(pull === undefined || writerPR) &&
 		tallies.every((tally) => openCount(tally) === 0) &&
 		replayable(pick) &&
@@ -649,12 +688,18 @@ async function reviewHead(
 	);
 	const decisions = flaggedUnion(decided, rounds);
 	const askFirst = trippedGates(tripped, rounds);
+	const answered = Math.max(prior?.acceptedAt ?? -Infinity, ...shared.writers.map(({ at }) => Date.parse(at)));
+	const stallReason = sessionStall(done, opens, answered);
 	const runSeat = fresh.length > 0 ? fresh[0]!.seat : prior?.runSeat;
 	// Until a post carries them, the branch keeps the outcomes, for the next run to post.
 	const store = (at: PostedOn | null) => {
 		const stored = done.map(({ session }) => (at === null ? session : storedOn(session, at)));
 		saveState(
-			state([...stored, ...kept], after, history, at === null ? outcomes : [], { decisions, askFirst, runSeat }),
+			state([...stored, ...kept], after, history, at === null ? outcomes : [], prior?.acceptedAt, {
+				decisions,
+				askFirst,
+				runSeat,
+			}),
 		);
 	};
 	store(null);
@@ -670,6 +715,7 @@ async function reviewHead(
 		sized,
 		...(runSeat && { runSeat }),
 		...(replay && { moved: replay }),
+		...(stallReason !== null && { stallReason }),
 		...(decisions.length > 0 && { decisions }),
 		...attestedGates(rounds),
 		...(pull && { pull }),

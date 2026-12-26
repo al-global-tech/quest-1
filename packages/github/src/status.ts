@@ -10,11 +10,12 @@ import type {
 	Status,
 	Thread,
 } from "@kixel-ai/quest-core/forge";
-import { idleReason } from "@kixel-ai/quest-core/idle";
 import { afkUnsure, handBackWaits } from "@kixel-ai/quest-core/pr-body";
+import { idleReason } from "@kixel-ai/quest-core/pr-policy";
 import { reportedHead } from "./activity";
 import { eachPull } from "./batch";
 import { appOf, contextOutcome } from "./checks";
+import { QUEUE_APP } from "./claims";
 import {
 	actor,
 	array,
@@ -23,6 +24,7 @@ import {
 	GitHubReader,
 	type ObjectValue,
 	object,
+	repositoryPath,
 	requirements,
 	string,
 	workflowKey,
@@ -30,7 +32,7 @@ import {
 import { abandoned, ago, readHoldStatus, readSnapshots, type Snapshot } from "./hold";
 import { IDLE_COMMIT, IDLE_WORK, idleSince } from "./idle";
 import { EJECTED, LAND_CHECK } from "./land";
-import { login } from "./online-review";
+import { isBot, login } from "./online-review";
 import {
 	countedReview,
 	passExempt,
@@ -39,14 +41,14 @@ import {
 	reviewStatusesOf,
 	securityPass,
 } from "./review-trust";
-import { type Author, authorAccess, readSignals, requiredPosters } from "./signals";
+import { type Author, authorAccess, canPush, readSignals, requiredApps, requiredPosters } from "./signals";
 
 /** Timeline items that end landing: merge-queue removals, disabled auto-merge, and `quest-land` ejection comments. */
 const LANDING_TIMELINE = `timelineItems(last: 100, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT, AUTO_MERGE_DISABLED_EVENT, ISSUE_COMMENT]) { nodes {
 		__typename
 		... on RemovedFromMergeQueueEvent { createdAt reason actor { login } }
-		... on AutoMergeDisabledEvent { createdAt reasonCode actor { login } }
-		... on IssueComment { createdAt body authorAssociation author { __typename login } }
+		... on AutoMergeDisabledEvent { createdAt reasonCode actor { __typename login } }
+		... on IssueComment { fullDatabaseId createdAt body authorAssociation author { __typename login } }
 	} }`;
 
 /**
@@ -109,7 +111,7 @@ const STATE_CHUNK = 10;
 /** What a repository's base branch requires, as {@link requiredOf} read it for that repository and branch. */
 interface BaseNeeds extends Repository {
 	branch: string;
-	needs: Needs;
+	needs: GatedNeeds;
 }
 
 /** What a caller reading many PRs already read, so each status need not read it again. */
@@ -121,7 +123,7 @@ interface Known {
 	/** What it read of the PR's base; the status throws when the PR's repository or base is another. */
 	base?: BaseNeeds;
 	/** Base requirements read for earlier PRs, by repository and base branch, which this read adds to. */
-	required?: Map<string, Promise<Needs>>;
+	required?: Map<string, Promise<GatedNeeds>>;
 	/** The PR's hold snapshot, read again when the head has moved since. */
 	snapshot?: Snapshot;
 	/** The PR's {@link reviewStatuses}, read with `snapshot` and again along with it. */
@@ -210,11 +212,12 @@ export async function pullRequestStatus(
 	const head = string(first!.headRefOid);
 	const { checks: current } = await currentChecks(github, pr, head, contexts);
 	// Only an open PR can still merge, and a closed one's base may be gone.
-	const needs: Needs =
+	const needs: GatedNeeds =
 		first!.state !== "OPEN"
-			? { checks: [], workflows: [] }
+			? { checks: [], workflows: [], landApps: [] }
 			: (base?.needs ?? (await sharedRequirements(github, pr, baseRef, known.required)));
 	const status = summarize(first!, rollup, current, needs, reviewNodes, threadNodes);
+	status.landingStopped = await landingStoppedOf(github, pr, first!, needs.landApps);
 	// Read once per author for many PRs: they are read at the same moment, so none outlives a revocation.
 	const who = `${`${pr.owner}/${pr.repo}`.toLowerCase()}\0${login(first!.author)}\0${String(first!.authorAssociation)}`;
 	let access = known.access?.get(who);
@@ -225,7 +228,11 @@ export async function pullRequestStatus(
 	status.author = await access;
 	// The review that counts is a writer's `quest review` status, as the land gate reads it, so no edit of the body drops it.
 	const pull = { ...pr, base: baseRef };
-	const reading = { report: true, merged: first!.state === "MERGED" };
+	const reading = {
+		report: true,
+		merged: first!.state === "MERGED",
+		allowGenerated: status.author?.access === "write",
+	};
 	const reviews = fresh && known.reviews !== undefined ? known.reviews : await reviewStatuses(github, pull);
 	const { counted, skipped, unread } = await countedReview(github, pull, head, reviews, reading);
 	const where = `${pr.owner}/${pr.repo}#${pr.number}`;
@@ -265,9 +272,10 @@ export async function pullRequestStatus(
 	// An optional reviewer's findings are suggestions, so only a reviewer the base requires stops iteration.
 	if (status.checkpoints.length > 0) {
 		const required = await requiredPosters(github, pr, pr.number, first!.headRefOid);
-		status.checkpoints = status.checkpoints.filter((due) =>
-			required.has(login({ __typename: "Bot", login: due.reviewer })!),
-		);
+		const poster = (due: Status["checkpoints"][number]) => login({ __typename: "Bot", login: due.reviewer })!;
+		const unvouched = status.checkpoints.map(poster).filter((name) => !required.has(name));
+		const named = await requiredApps(github, needs, unvouched);
+		status.checkpoints = status.checkpoints.filter((due) => required.has(poster(due)) || named.has(poster(due)));
 	}
 	if (status.state === "open") {
 		const [ended] =
@@ -276,14 +284,11 @@ export async function pullRequestStatus(
 		status.idleAge = ago(deps.now(), Date.parse(status.idleSince));
 		status.locked = status.checkpoints.length > 0;
 		status.idleReason = idleReason({
-			held: ownership.holds.length > 0 || ownership.starter !== null,
+			...status,
+			holds: ownership.holds,
+			starterHold: ownership.starter,
 			abandoned: ended!,
-			queued: status.mergeQueue !== null,
-			autoMerge: status.autoMerge !== null,
-			stuck: status.mergeable === "conflicting" || status.checks.failing.some((check) => check.required),
 			waits: handBackWaits(typeof first!.body === "string" ? first!.body : ""),
-			locked: status.locked,
-			checking: status.checks.pending.some((check) => check.required),
 		});
 	}
 	return {
@@ -323,7 +328,7 @@ export async function pullRequestStatuses(pulls: PullRequest[], deps: GitHubRead
 			.map((each) => each.number);
 		signals.set(key, await readSignals(github, pull, [...new Set(numbers)], undefined, { unreadable: "contributor" }));
 	}
-	const required = new Map<string, Promise<Needs>>();
+	const required = new Map<string, Promise<GatedNeeds>>();
 	const access = new Map<string, Promise<Author | null>>();
 	const statuses: Status[] = [];
 	for (const [index, pull] of pulls.entries()) {
@@ -346,8 +351,8 @@ function sharedRequirements(
 	github: GitHubReader,
 	repository: Repository,
 	branch: string,
-	required: Map<string, Promise<Needs>> | undefined,
-): Promise<Needs> {
+	required: Map<string, Promise<GatedNeeds>> | undefined,
+): Promise<GatedNeeds> {
 	// GitHub's owner and repository names are case-insensitive; branch names are not.
 	const key = `${`${repository.owner}/${repository.repo}`.toLowerCase()}\0${branch}`;
 	let read = required?.get(key);
@@ -366,10 +371,20 @@ export interface Needs {
 	workflows: string[];
 }
 
-/** What `branch` requires of a PR head. The gate's own check is never on one, so it is left out. */
-export async function requiredOf(github: GitHubReader, repository: Repository, branch: string): Promise<Needs> {
+/** {@link Needs} with who may speak for the gate, as {@link requiredOf} reads them. */
+interface GatedNeeds extends Needs {
+	/** The Apps the base takes the gate's own check from, so the ones `quest-land` runs as there; null for any App. */
+	landApps: (number | null)[];
+}
+
+/** What `branch` requires of a PR head. The gate's own check is never on one, so only its Apps are kept. */
+export async function requiredOf(github: GitHubReader, repository: Repository, branch: string): Promise<GatedNeeds> {
 	const found = await requirements(github, repository, branch);
-	return { checks: found.checks.filter((check) => check.name !== LAND_CHECK), workflows: found.workflows };
+	return {
+		checks: found.checks.filter((check) => check.name !== LAND_CHECK),
+		workflows: found.workflows,
+		landApps: found.checks.filter(({ name }) => name === LAND_CHECK).map(({ app }) => app),
+	};
 }
 
 /** A check as a requirement matches it: its name, its app, and the workflow file a GitHub Actions job runs in. */
@@ -506,7 +521,7 @@ function summarize(
 			queue === null
 				? null
 				: { state: lower(queue.state), position: Number(queue.position), enqueuedAt: string(queue.enqueuedAt) },
-		landingStopped: landingStoppedOf(pull),
+		landingStopped: null,
 		checks,
 		reviews: [...latest.values()],
 		checkpoints: checkpoints(head, submitted),
@@ -562,40 +577,81 @@ function checkpoints(head: string, submitted: ObjectValue[]): Status["checkpoint
 
 /**
  * The latest exit from the merge queue, auto-merge, or `quest land`'s queue on `pull` (selecting {@link LANDING_TIMELINE}),
- * or null while the PR has entered the queue or auto-merge at or after it.
+ * or null while the PR has entered the queue or auto-merge at or after it. Only a comment carrying the ejection marker
+ * and newer than that entry costs a read of its author, once each.
  */
-function landingStoppedOf(pull: ObjectValue): Status["landingStopped"] {
+async function landingStoppedOf(
+	github: GitHubReader,
+	repository: Repository,
+	pull: ObjectValue,
+	landApps: GatedNeeds["landApps"],
+): Promise<Status["landingStopped"]> {
 	const autoMerge = pull.autoMergeRequest === null ? null : object(pull.autoMergeRequest);
 	const queue = pull.mergeQueueEntry === null ? null : object(pull.mergeQueueEntry);
-	const last = array(object(pull.timelineItems).nodes)
-		.filter((node) => node.__typename !== "IssueComment" || ejection(node) !== null)
-		.at(-1);
 	// Entering the merge queue or auto-merge at or after the latest exit supersedes it. `quest land`'s
 	// enqueue disables auto-merge just before enabling it again, often within the same second.
 	const entered = [autoMerge?.enabledAt, queue?.enqueuedAt].flatMap((at) =>
 		at == null ? [] : [Date.parse(string(at))],
 	);
-	const stopped =
-		last !== undefined && !entered.some((at) => at >= Date.parse(string(last.createdAt))) ? last : undefined;
-	return stopped === undefined
-		? null
-		: {
-				reason: ejection(stopped) ?? lower(stopped.reason ?? stopped.reasonCode),
-				actor: actor(stopped.actor ?? stopped.author),
-				at: string(stopped.createdAt),
-			};
+	const trusted = new Map<string, boolean>();
+	for (const node of [...array(object(pull.timelineItems).nodes)].reverse()) {
+		const comment = node.__typename === "IssueComment";
+		const ejected = comment ? EJECTED.exec(String(node.body ?? ""))?.[1] : undefined;
+		if (comment && ejected === undefined) continue;
+		if (entered.some((at) => at >= Date.parse(string(node.createdAt)))) return null;
+		if (comment) {
+			const name = login(node.author);
+			if (name === null) continue;
+			let speaks = trusted.get(name);
+			if (speaks === undefined) {
+				speaks = await speaksForGate(github, repository, pull, node, name, landApps);
+				trusted.set(name, speaks);
+			}
+			if (!speaks) continue;
+		}
+		return {
+			reason: ejected ?? lower(node.reason ?? node.reasonCode),
+			actor: actor(node.actor ?? node.author),
+			at: string(node.createdAt),
+		};
+	}
+	return null;
 }
 
 /**
- * The reason in a `quest land` ejection comment, or null for any other comment. Only an app or a
- * person with write access speaks for the gate.
+ * Whether the ejection comment `node` by `name` speaks for the gate: a person's who can push, Kixel Quest's queue's, or
+ * one posted by an App in `landApps`. GraphQL names no App ID on a comment, so a bot's is read from REST. A base that
+ * takes the gate's check from any App trusts a bot that disabled the PR's auto-merge, as the gate does before it
+ * comments: only write access, or being the PR's author, allows that.
  */
-function ejection(node: ObjectValue): string | null {
-	if (node.__typename !== "IssueComment") return null;
-	const author = node.author === null ? null : object(node.author);
-	const trusted =
-		author?.__typename === "Bot" || ["OWNER", "MEMBER", "COLLABORATOR"].includes(String(node.authorAssociation));
-	return trusted && typeof node.body === "string" ? (EJECTED.exec(node.body)?.[1] ?? null) : null;
+async function speaksForGate(
+	github: GitHubReader,
+	repository: Repository,
+	pull: ObjectValue,
+	node: ObjectValue,
+	name: string,
+	landApps: GatedNeeds["landApps"],
+): Promise<boolean> {
+	if (!isBot(node.author))
+		return canPush(github, repository, { login: name, bot: false, association: node.authorAssociation }, "contributor");
+	if (name === QUEUE_APP) return true;
+	if (
+		landApps.includes(null) &&
+		name !== login(pull.author) &&
+		array(object(pull.timelineItems).nodes).some(
+			(event) => event.__typename === "AutoMergeDisabledEvent" && login(event.actor) === name,
+		)
+	)
+		return true;
+	if (!landApps.some((app) => app !== null)) return false;
+	const response = await github.request(
+		`${repositoryPath(repository)}/issues/comments/${string(node.fullDatabaseId)}`,
+		{ allow: [404] },
+	);
+	// Deleted since the timeline was read.
+	if (response.status === 404) return false;
+	const app = object(await response.json()).performed_via_github_app;
+	return app != null && landApps.includes(Number(object(app).id));
 }
 
 /**

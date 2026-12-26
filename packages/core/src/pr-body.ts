@@ -248,6 +248,30 @@ function decider(item: ListItem): Decider | null {
 /** How many unsettled `AFK (unsure):` items `body`'s `## Decisions` holds; any keeps its PR from landing. */
 export const afkUnsure = (body: string): number => decisions(body).filter(({ by }) => by === "afk-unsure").length;
 
+/** The place a flagged decision cites, as in `` `pick` `docs/a.md:12`: what it changes ``. */
+const CITED = /(?<![\w./-])((?:[\w.@+-]+\/)*[\w.@+-]+\.\w+:\d+)/;
+
+/**
+ * Whether a `Maintainer:` entry in `body`'s `## Decisions` plainly settles each item in its `## Review`: every item
+ * cites a `path:line`, and at least as many entries name it as items cite it. The path alone would let an older entry
+ * about the same file answer a new item. False says only that a person must judge.
+ */
+export function settlesReview(body: string): boolean {
+	const flagged = items(body, "Review").filter(({ node }) => !node.children.some(({ type }) => type === "list"));
+	if (flagged.length === 0) return false;
+	const cited = new Map<string, number>();
+	for (const { text } of flagged) {
+		const place = CITED.exec(text)?.[1];
+		if (place === undefined) return false;
+		cited.set(place, (cited.get(place) ?? 0) + 1);
+	}
+	const settled = decisions(body).filter(({ by }) => by === "maintainer");
+	return [...cited].every(([place, count]) => {
+		const named = new RegExp(`(?<![\\w./-])${place.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?!\\d)`);
+		return settled.filter(({ text }) => named.test(text)).length >= count;
+	});
+}
+
 /** What `body`'s `## Models` records: each `Size:` line's value, even a blank one, and each `Implementer:` line whole. */
 export function models(body: string): { sizes: string[]; implementers: string[] } {
 	const lines: string[] = [];
@@ -379,9 +403,15 @@ export function causedByItem({ why, ...caused }: NewCaused): string {
 	return item;
 }
 
-/** The body of the PR that retires the quest at `path`, naming the PR at `url` that must first merge into `base`. */
-export const retirementBody = (link: string, path: string, url: string, base: string) =>
-	`Retires [${path}](${link}) once ${url} merges into \`${base}\`; until then this PR holds the quest's claim.`;
+/**
+ * The body of the PR that retires the quest at `path`, naming the PR at `url` that must first merge into `base` and
+ * closing `issues`, each `owner/repo#N`, that the quest owned: GitHub closes none for a PR into another base.
+ */
+export const retirementBody = (link: string, path: string, url: string, base: string, issues: readonly string[] = []) =>
+	[
+		`Retires [${path}](${link}) once ${url} merges into \`${base}\`; until then this PR holds the quest's claim.`,
+		...issues.map((issue) => `Closes ${issue}`),
+	].join("\n\n");
 
 /** The PR in `owner/repo` a retirement PR's body names, and the base it must merge into, or null. */
 export function retires(
@@ -402,8 +432,8 @@ export function retires(
 
 /** One edit of a PR body. */
 export type PrBodyOp =
-	/** Add a list item, one line without its marker, unless the section already holds it. */
-	| { op: "append"; section: PrSection; item: string }
+	/** Add a list item, one line without its marker, with `choices` nested below it, unless the section already holds it. */
+	| { op: "append"; section: PrSection; item: string; choices?: readonly string[] }
 	/** Record a culprit, replacing the line that already names it for the same incident. */
 	| { op: "cause"; caused: NewCaused }
 	/** Add a paragraph at the section's start. */
@@ -419,7 +449,7 @@ export const patchPrBody = (body: string, ops: readonly PrBodyOp[]): string => o
 function patch(body: string, op: PrBodyOp): string {
 	switch (op.op) {
 		case "append":
-			return append(body, op.section, op.item.trim());
+			return append(body, op.section, op.item.trim(), op.choices);
 		case "cause":
 			return cause(body, op.caused);
 		case "prepend":
@@ -446,16 +476,20 @@ function insert(body: string, title: PrSection, block: string, at: (section: Sec
 	return `${body}${gap}## ${title}${eol}${eol}${block}${eol}`;
 }
 
-function append(body: string, title: PrSection, item: string): string {
-	if (item === "" || /[\r\n]/.test(item)) throw new InputError(`a ## ${title} item must be one nonempty line`);
+function append(body: string, title: PrSection, item: string, choices: readonly string[] = []): string {
+	if ([item, ...choices].some((line) => line === "" || /[\r\n]/.test(line)))
+		throw new InputError(`a ## ${title} item must be one nonempty line`);
 	const before = items(body, title);
 	if (before.some(({ text }) => text === item)) return body;
 	const list = sections(body, title)[0]
 		?.nodes.filter((node) => node.type === "list")
 		.at(-1);
+	const eol = body.includes("\r\n") ? "\r\n" : "\n";
+	const block = (marker: string, indent = "") =>
+		[`${marker} ${item}`, ...choices.map((choice) => `${indent}  - ${choice}`)].join(eol);
 	let patched: string;
 	if (list === undefined)
-		patched = insert(body, title, `- ${item}`, ({ start, nodes }) =>
+		patched = insert(body, title, block("-"), ({ start, nodes }) =>
 			nodes.length === 0 ? start : span(nodes.at(-1)!)[1],
 		);
 	else {
@@ -463,12 +497,11 @@ function append(body: string, title: PrSection, item: string): string {
 		// The list's own marker and indentation, since another would start a new list.
 		const marker = /[-*+]/.exec(body[span(list.children[0]!)[0]]!)?.[0] ?? "-";
 		const indent = " ".repeat((list.position?.start.column ?? 1) - 1);
-		const eol = body.includes("\r\n") ? "\r\n" : "\n";
-		patched = `${body.slice(0, end)}${eol}${indent}${marker} ${item}${body.slice(end)}`;
+		patched = `${body.slice(0, end)}${eol}${indent}${block(marker, indent)}${body.slice(end)}`;
 	}
 	// An unclosed fence or comment above would swallow the item.
 	const after = items(patched, title);
-	if (after.length !== before.length + 1 || !after.some(({ text }) => text === item))
+	if (after.length !== before.length + 1 + choices.length || !after.some(({ text }) => text === item))
 		throw new Refusal(`cannot add an item to ## ${title}: the Markdown around it hides it, so fix the PR body first`);
 	return patched;
 }

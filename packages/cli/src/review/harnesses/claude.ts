@@ -7,7 +7,7 @@ import { claudeSandbox, confinable, nameable, requiredSandbox } from "../claude-
 import { ReviewerUnavailableError } from "../errors";
 import { LOGINS } from "../harness";
 import { LIMIT } from "../limit";
-import { printed } from "../process";
+import { printed, type Transport } from "../process";
 import { count, digest, enabled, json, record, set, text } from "../values";
 import type { Context, Reply, Reviewer, Turn } from "./types";
 
@@ -40,13 +40,12 @@ const authorizes = (headers: string | undefined) =>
  * instruct or hook its reviewer, and any of them, the user's own included,
  * could loosen the sandbox its commands run in (see `claudeSandbox`). It keeps
  * its login. It has no write tools, and refuses what its rules do not allow,
- * since nobody can be asked. Every turn passes the same flags, so the resumed
- * turn reads the review's prompt cache.
+ * since nobody can be asked.
  */
 export const claude: Reviewer = {
 	status: ["claude", "auth", "status"],
-	supported: async (dir, env, signal) => {
-		if (confinable()) await startsSandbox(dir, env, signal);
+	supported: async (transport, dir, env, signal) => {
+		if (confinable()) await startsSandbox(transport, dir, env, signal);
 	},
 	login: LOGINS.claude.command,
 	profile: "CLAUDE_CONFIG_DIR",
@@ -93,7 +92,8 @@ export const claude: Reviewer = {
 	unauthorized: LOGINS.claude.unauthorized,
 	// The command's level sets its own effort, overriding `--effort`, so it is given the same one. It takes
 	// text after its target as one double-quoted argument. It runs nothing under `--json-schema`, so the
-	// schema waits for the next turn, which runs right after it within the default cache window.
+	// schema waits for the next turn. The review runs in a sub-agent, whose context that turn never holds, only its
+	// report, so the two turns share no more of the prompt cache than any two sessions do.
 	review: (context, session, prompt) => ({
 		argv: [...claudeFlags(context), "--session-id", session],
 		stdin: `/code-review ${context.effort} ${context.mergeBase}...HEAD "${prompt.replace(/["\\]/g, "\\$&")}"`,
@@ -185,9 +185,14 @@ export const claude: Reviewer = {
  * Refuse a host whose sandbox Claude Code cannot start. Asked of the CLI, whose install may bring its own `bwrap`: given
  * no prompt, it ends before any model call, and names a missing sandbox before a missing prompt.
  */
-async function startsSandbox(dir: string, env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<void> {
+async function startsSandbox(
+	transport: Transport,
+	dir: string,
+	env: NodeJS.ProcessEnv,
+	signal?: AbortSignal,
+): Promise<void> {
 	const argv = ["claude", "-p", "--setting-sources", "", "--settings", requiredSandbox];
-	const refused = /^.*sandbox required but unavailable.*$/im.exec(await printed(argv, dir, env, signal));
+	const refused = /^.*sandbox required but unavailable.*$/im.exec(await printed(transport, argv, dir, env, signal));
 	if (refused) throw new ReviewerUnavailableError("claude", "not supported", refused[0].trim());
 }
 
@@ -198,17 +203,25 @@ async function startsSandbox(dir: string, env: NodeJS.ProcessEnv, signal?: Abort
 const temporary = (context: Context) =>
 	join(realpathSync("/tmp"), `quest-claude-${digest(`${context.root}\0${context.readable ?? ""}`)}`);
 
-/** What a turn runs with beside its flags: in the checkout, with a temporary directory removed once it ends. */
+/**
+ * What a turn runs with beside its flags: in the checkout, with a temporary directory removed once it ends. Claude Code
+ * would attach each file a prompt's text names as `@path`, outside the sandbox, so a base's `@AGENTS.md` import would
+ * bring in the head's copy and a contributor's PR body any file of the user's.
+ */
 export function claudePlace(context: Context): Pick<Turn, "env" | "workspace"> {
-	if (!confinable()) return { env: {} };
+	const plain = { CLAUDE_CODE_DISABLE_ATTACHMENTS: "1" };
+	if (!confinable()) return { env: plain };
 	const dir = privateDirectory(temporary(context));
 	// No sandbox setting can withhold a variable whose name holds punctuation, so the CLI itself goes without.
 	const dropped = Object.keys(context.env).filter((name) => !nameable(name));
-	const env = { ...Object.fromEntries(dropped.map((name) => [name, undefined])), CLAUDE_CODE_TMPDIR: dir };
+	const env = {
+		...Object.fromEntries(dropped.map((name) => [name, undefined])),
+		...plain,
+		CLAUDE_CODE_TMPDIR: dir,
+	};
 	return { env, workspace: { dir, cwd: context.root } };
 }
 
-/** The same file path on every turn keeps the instructions in Claude's prompt cache. */
 export function claudeFlags(context: Context): string[] {
 	const instructions = join(dirname(context.schemaFile), `instructions-${digest(context.instructions)}.txt`);
 	if (!existsSync(instructions)) saveText(instructions, context.instructions);
@@ -257,7 +270,10 @@ export function claudeFlags(context: Context): string[] {
 		...(context.readable === undefined ? [] : ["--add-dir", context.readable]),
 		"--tools",
 		TOOLS,
+		// `/code-review` runs in a sub-agent, which only the second flag reaches. Needs Claude Code 2.1.261 or later.
 		"--append-system-prompt-file",
+		instructions,
+		"--append-subagent-system-prompt-file",
 		instructions,
 		"--model",
 		context.model,

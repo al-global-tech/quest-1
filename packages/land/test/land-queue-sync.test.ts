@@ -5,6 +5,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { PREEXISTING } from "@kixel-ai/quest-cli/pr/landed";
 import type { Pull } from "@kixel-ai/quest-test-support/github";
 import { resolveQueue } from "../src/land";
 import { LOST_PUSH_GRACE } from "../src/land-queue";
@@ -201,7 +202,11 @@ describe("a sync pull request in a squash queue", () => {
 	test("asks for a workflows token when only the second parent's history changes one", async () => {
 		const { forge, pass, hooks } = queueSetup({}, true);
 		const workflow = { ".github/workflows/one.yml": "one" };
-		forge.pull("Sync", { ...workflow, "sync.txt": "1\n" }, { branch: BACK_SYNC });
+		forge.pull(
+			"Sync",
+			{ ...workflow, "sync.txt": "1\n" },
+			{ branch: BACK_SYNC, pull: { security: { pass: "clear" } } },
+		);
 		// The base has the same workflow already, as after a backport, so the merge changes none.
 		forge.advance(workflow);
 		const grants: boolean[] = [];
@@ -289,9 +294,19 @@ describe("recovery of a dropped sync pull request", () => {
 		const base = forge.main();
 		await pass();
 		report(forge, "FAILURE", "quest/m0/b.md:5: link does not resolve: /quest/m0/a.md\n");
-		// The fake GitHub cannot compare the pushed merge, so its requeue waits on a retry.
-		expect(await pass()).toEqual(["removed 1"]);
+		expect(await pass()).toEqual(["removed 1", "requeued 1"]);
 		expect(parents(context, branchTip(context, BACK_SYNC))).toEqual([head, base]);
+	});
+
+	test("a finding the base already had is not what failed the build", async () => {
+		const context = queueSetup();
+		const { forge, pass } = context;
+		const head = forge.pull("Sync", LINKS_A, { branch: BACK_SYNC }).head!;
+		forge.advance(FINISHES_A);
+		await pass();
+		report(forge, "FAILURE", `quest: ${PREEXISTING} main: quest/m0/b.md:5: link does not resolve: /quest/m0/a.md\n`);
+		expect(await pass()).toEqual(["removed 1", "handback 1"]);
+		expect(branchTip(context, BACK_SYNC)).toBe(head);
 	});
 
 	test("failed checks blame no missing generator", async () => {

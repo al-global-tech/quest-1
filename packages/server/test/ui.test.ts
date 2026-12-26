@@ -62,7 +62,7 @@ test("panels agree with a seeded cross-repository fix, a partial review, and que
 	await insert(db, "sessions", [
 		session({ pulls: [1], quest, cost: 3, start: at, model: "writer" }),
 		session({ session: "fix", repository: "kixel-ai/other", pulls: [2], cost: 2, start: at }),
-		session({ session: "unclaimed", cost: 1, start: at }),
+		session({ session: "unclaimed", cost: 1, start: iso(Date.parse(at) + 1) }),
 		session({ session: "review", harness: "codex", role: "reviewing", cost: 1, pulls: [1], start: at }),
 	]);
 	await insert(db, "pulls", [
@@ -637,6 +637,52 @@ test("a finding later rounds keep open counts once, for the round that raised it
 		{ number: 1, harness: "codex", rounds: 3, findings: 1, fixed: 0, refuted: 1, open: 0, unique_fixed: 0 },
 		{ number: 2, harness: "claude", rounds: 1, findings: 0, fixed: 0, refuted: 0, open: 0, unique_fixed: 0 },
 		{ number: 2, harness: "codex", rounds: 2, findings: 1, fixed: 1, refuted: 0, open: 0, unique_fixed: 1 },
+	]);
+});
+
+test("a superseded finding nothing carried still counts for the round that raised it", async () => {
+	const repository = "uncarried/quest";
+	await admit(db, repository);
+	const seat = (number: number, session: string) => ({ repository, number, harness: "codex", session, round: 1 });
+	// PR 1's finding was dropped, as by --new; PR 2's only a later session superseded, by its review order; PR 3's was
+	// carried into a later session.
+	const dropped = seat(1, "un-dropped");
+	const older = seat(2, "un-older");
+	const newer = seat(2, "un-newer");
+	const carried = seat(3, "un-carried");
+	const carrier = seat(3, "un-carrier");
+	await insert(db, "review_rounds", [
+		round({ ...dropped, head: sha(1), findings: 1 }),
+		round({ ...older, head: sha(2), findings: 1 }),
+		round({ ...newer, head: sha(3), findings: 0 }),
+		round({ ...carried, head: sha(4), findings: 1 }),
+		round({ ...carrier, head: sha(5), findings: 1 }),
+	]);
+	await insert(
+		db,
+		"review_findings",
+		[dropped, older, carried, carrier].map((each) => finding(each)),
+	);
+	await insert(
+		db,
+		"review_round_orders",
+		[older, newer].map((each, i) => ({ ...each, seat: "pick", github_id: 7, review_order: i + 1 })),
+	);
+	await insert(db, "finding_supersessions", [
+		{ ...dropped, finding: 1, reason: "Dropped." },
+		{ ...carried, finding: 1, reason: "Still open.", carried_round: "codex:un-carrier:1", carried_finding: 1 },
+	]);
+	expect(
+		await rows(
+			db,
+			`SELECT number, findings, superseded, open FROM ui_reviewer_pulls
+			WHERE repository = '${repository}' ORDER BY number`,
+			{ output_format_json_quote_64bit_integers: "0" },
+		),
+	).toEqual([
+		{ number: 1, findings: 1, superseded: 1, open: 0 },
+		{ number: 2, findings: 1, superseded: 1, open: 0 },
+		{ number: 3, findings: 1, superseded: 1, open: 1 },
 	]);
 });
 

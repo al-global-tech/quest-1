@@ -1,5 +1,6 @@
 // `quest gate`, `quest test`, and the other commands CI and local checks run.
 
+import { readFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { HOST, type Host } from "@kixel-ai/quest-core/doc";
 import { TASK_TIERS, type TaskTier } from "@kixel-ai/quest-core/manifest";
@@ -13,8 +14,14 @@ import { changes, mergeBase, resolveBase } from "../ci/changed";
 import { ciPost } from "../ci/ci-post";
 import { fmt } from "../ci/fmt";
 import { gate } from "../ci/gate";
+<<<<<<< HEAD
 import { hostProbe } from "../ci/probe";
 import { nativeOs, rootManifest, test as runTests, testOutput } from "../ci/test";
+=======
+import { hostProbe, hostProbeOutput } from "../ci/probe";
+import { nativeOs, queryOutput, rootManifest, test as runTests } from "../ci/test";
+import { fleet, rankWork } from "../pr/fleet";
+>>>>>>> origin/main
 import { git } from "../sys/git";
 import { cancelled, interrupts } from "../sys/interrupt";
 import { SERVER_URL } from "../telemetry/query";
@@ -24,18 +31,27 @@ import { type Cli, DOCS, JsonOption, UsageError } from "./cli";
 
 /** Register `quest gate`. */
 export function registerGate(cli: Cli): void {
+<<<<<<< HEAD
 	const { argv, print, program, settle, warn } = cli;
+=======
+	const { argv, outcome, outputs, printJson, program, settle, warn } = cli;
+	outputs.set("gate status", hostProbeOutput);
+	outputs.set("gate admit --probe", hostProbeOutput);
+	outputs.set("gate admit --rank", fleet);
+>>>>>>> origin/main
 	program
 		.command("gate")
 		.summary("Run a CPU-heavy command or admit an agent")
 		.description(
-			"Run a CPU-heavy command once this host has a free slot and enough available memory, passing through " +
-				"its streams and exit status, then stop everything it left running. The host's CPUs and memory set " +
+			"Run a CPU-heavy command once this host has a free slot, enough available memory, and no CPU saturation, " +
+				"passing through its streams and exit status, then stop everything it left running. The host's CPUs and memory set " +
 				"the slots and the memory floor, with nothing to configure. Gate by CPU, not run time: leave model " +
 				"calls such as quest review, servers, and formatters out. A nested gate runs at once.\n\n" +
 				"`quest gate admit` waits for room to dispatch one subagent; --try exits 3 when busy instead, and " +
 				"--probe prints host capacity and reviewer readiness as JSON without reserving. `quest gate status` " +
-				"is `quest gate admit --probe`. `quest gate -- <command>` runs an executable named admit or status.\n\n" +
+				"is `quest gate admit --probe`, whose fields `quest schema gate status` prints. --rank reads {hosts: [{host, probe, error?}], work: {action, size, models, " +
+				"hosts?, arm?, cohort?}} as JSON, with probes from --probe and work as quest next --json prints a " +
+				"dispatch_start or dispatch_iterate, and prints {ranked, excluded} as quest next --hosts does. `quest gate -- <command>` runs an executable named admit or status.\n\n" +
 				"Over SSH, gate the remote command last on its own non-pty connection: `ssh -S none host 'cd <dir> " +
 				"&& exec quest gate <command>'`, without exec in cmd.exe or PowerShell.\n\n" +
 				"QUEST_GATE_PRIORITY=1 puts a check that lands PRs past the queue, waiting only for memory.\n\n" +
@@ -48,21 +64,56 @@ export function registerGate(cli: Cli): void {
 			"Time from admission, such as 90m, 2h, or 250ms (default: 55m; none for a nested gate)",
 			gateTimeout,
 		)
+		.option(
+			"--tail <lines>",
+			"Print only the last lines of the command's output, once it ends",
+			positiveInteger("tail"),
+		)
 		.option("--try", "With admit, exit 3 when busy instead of waiting")
 		.addOption(new Option("--probe", "With admit, print capacity JSON without reserving").conflicts("try"))
+		.addOption(
+			new Option("--rank <file>", "With admit, rank the hosts for one dispatch from this JSON (- for stdin)")
+				.argParser(nonEmpty)
+				.conflicts(["try", "probe"]),
+		)
 		.argument("<command>", "Executable to run, admit to wait for room for a subagent, or status")
 		.argument("[args...]", "Arguments forwarded verbatim")
-		.action((command: string, args: string[], options: { timeout?: number; try?: boolean; probe?: boolean }) => {
-			if (gateBoundary(questCommand(argv), 1) === null) {
-				const status = command === "status";
-				if (status && (args.length || Object.keys(options).length))
-					throw new UsageError("gate status takes no arguments; it prints what gate admit --probe does");
-				if (args.length || options.timeout !== undefined)
-					throw new UsageError("gate admit accepts only --try or --probe");
-				if (status || options.probe) {
-					settle(hostProbe(process.env), (probe) => print(JSON.stringify(probe)));
+		.action(
+			(
+				command: string,
+				args: string[],
+				options: { timeout?: number; tail?: number; try?: boolean; probe?: boolean; rank?: string },
+			) => {
+				if (gateBoundary(questCommand(argv), 1) === null) {
+					const status = command === "status";
+					if (status && (args.length || Object.keys(options).length))
+						throw new UsageError("gate status takes no arguments; it prints what gate admit --probe does");
+					if (args.length || options.timeout !== undefined || options.tail !== undefined)
+						throw new UsageError("gate admit accepts only --try, --probe, or --rank");
+					if (options.rank !== undefined) {
+						printJson(fleet, rankWork(readFileSync(options.rank === "-" ? 0 : options.rank, "utf8")));
+						return;
+					}
+					if (status || options.probe) {
+						settle(hostProbe(process.env), (probe) => printJson(hostProbeOutput, probe));
+						return;
+					}
+					const deps = processAdmission(process.env, warn);
+					const cancel = interrupts();
+					outcome.pending = admission
+						.admit(deps, cancel.signal, { tryOnly: options.try })
+						.then(
+							(admitted) => (admitted ? 0 : 3),
+							(error: unknown) => {
+								if (cancel.signal.aborted) return cancelled(cancel.signal);
+								warn(error instanceof Error ? error.message : String(error));
+								return 1;
+							},
+						)
+						.finally(cancel.close);
 					return;
 				}
+<<<<<<< HEAD
 				const deps = processAdmission(process.env, warn);
 				const cancel = interrupts();
 				settle(
@@ -84,6 +135,17 @@ export function registerGate(cli: Cli): void {
 			if (options.try) throw new UsageError("--try requires gate admit");
 			settle(gate([command, ...args], options), (code) => code);
 		});
+=======
+				if (options.probe) throw new UsageError("--probe requires gate admit");
+				if (options.try) throw new UsageError("--try requires gate admit");
+				if (options.rank !== undefined) throw new UsageError("--rank requires gate admit");
+				outcome.pending = gate([command, ...args], options).catch((error: unknown) => {
+					warn(error instanceof Error ? error.message : String(error));
+					return 1;
+				});
+			},
+		);
+>>>>>>> origin/main
 }
 
 /** Add `--unit`'s `<name>` or `<task>:<name>` to `previous`, by task, a bare name under null. */
@@ -105,7 +167,12 @@ function envOption(value: string, previous: Map<string, Map<string, string>> = n
 
 /** Register `quest test`. */
 export function registerTest(cli: Cli): void {
+<<<<<<< HEAD
 	const { out, program, root, settle } = cli;
+=======
+	const { out, outcome, outputs, program, root, warn } = cli;
+	outputs.set("test --query", queryOutput);
+>>>>>>> origin/main
 	program
 		.command("test")
 		.summary("Run the CI tests quest.toml declares that a change affects")
@@ -116,8 +183,13 @@ export function registerTest(cli: Cli): void {
 				"A cached test takes the pass recorded for the same inputs instead of running. Each task gets " +
 				"QUEST_TIER, QUEST_BASE (only with a diff), and, for a workspace task, QUEST_UNITS with " +
 				"QUEST_CARGO_PACKAGES or QUEST_BUN_FILTERS, which its command must honor.\n\n" +
+<<<<<<< HEAD
 				"--json prints {include: [{task, os, tier, tags, after, nix, capabilities, caches}]} for a CI " +
 				"runner's matrix, whose fields `quest schema test` prints. --explain-key prints <unit> <part> <hash> lines to diff between hosts, and " +
+=======
+				"--query prints {include: [{task, os, tier, tags, after, nix, capabilities, caches}]} for a CI " +
+				"runner's matrix, as `quest schema test --query` describes. --explain-key prints <unit> <part> <hash> lines to diff between hosts, and " +
+>>>>>>> origin/main
 				"<unit> uncached <reason> for each reason a task is not cached. Exits 1 when a task fails or writes " +
 				"a malformed report, and 2 for invalid arguments.\n\n" +
 				`${DOCS}/ci.md\n` +
@@ -293,7 +365,7 @@ export function registerFmt(cli: Cli): void {
 	const { outcome, program, root } = cli;
 	program
 		.command("fmt")
-		.summary("Format the repository in its dev shell")
+		.summary("Format the repository in its dev shell (its help: quest help fmt)")
 		.description(
 			"Format the repository with its dev shell's treefmt, or the run script of quest.toml's [fmt] table. " +
 				"Every argument after fmt goes to the formatter, --help and --root included, so Quest's own --root " +

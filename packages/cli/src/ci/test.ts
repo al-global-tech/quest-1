@@ -15,7 +15,10 @@ import {
 import { delimiter, dirname, join, resolve } from "node:path";
 import { splitJunit } from "@kixel-ai/quest-core/ci-reports";
 import { HOST, type Host } from "@kixel-ai/quest-core/doc";
+<<<<<<< HEAD
 import { InputError } from "@kixel-ai/quest-core/forge";
+=======
+>>>>>>> origin/main
 import {
 	MANIFEST_FILE,
 	type Manifest,
@@ -104,6 +107,8 @@ export interface TestOptions {
 	os: Host[];
 	/** Stop every task at the first failure. */
 	failFast: boolean;
+	/** How many milliseconds a task fail-fast stopped has before it is killed, `CANCEL_GRACE` by default. */
+	grace?: number;
 	/**
 	 * On a `pr` or `gate` run, finish the `fast` phase's tests before starting any `main` task, and skip those after a
 	 * `fast` failure; false runs both phases at once, as other tiers always do.
@@ -525,12 +530,21 @@ function explainKey(name: string, key: { digest: string; material: KeyMaterial }
 	return lines.map((line) => `${name} ${line.join(" ")}\n`).join("");
 }
 
+<<<<<<< HEAD
 /** What `quest test --json` prints: the picked tasks, once per operating system. */
 export const testOutput = s.object({
+=======
+/** What `quest test --query` prints: a GitHub Actions matrix with an entry per picked task and operating system. */
+export const queryOutput = s.object({
+>>>>>>> origin/main
 	include: s.array(
 		s.object({
 			task: s.string(),
 			os: s.enum(HOST),
+<<<<<<< HEAD
+=======
+			/** Null for a setup step. */
+>>>>>>> origin/main
 			tier: s.nullable(s.enum(TASK_TIERS)),
 			tags: s.array(s.string()),
 			after: s.array(s.string()),
@@ -541,7 +555,11 @@ export const testOutput = s.object({
 	),
 });
 
+<<<<<<< HEAD
 /** Run, or with `json` or `explainKey` print about, the tasks `options` picks, returning the exit status. */
+=======
+/** Run, or with `query` or `explainKey` print about, the tasks `options` picks, returning the exit status. */
+>>>>>>> origin/main
 export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	const explained = options.explainKey;
 	if (explained !== undefined) options = { ...options, only: [explained] };
@@ -641,7 +659,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				caches: task.caches,
 			}));
 		});
-		io.stdout(`${JSON.stringify({ include })}\n`);
+		io.stdout(`${JSON.stringify({ include } satisfies Infer<typeof queryOutput>)}\n`);
 		return 0;
 	}
 	// An opted-in host's gate log names each run's task and context.
@@ -1205,7 +1223,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				if (outcome === "failed" && options.failFast && !stopping) {
 					stopping = true;
 					signalAll("SIGTERM");
-					failFastKill = setTimeout(() => signalAll("SIGTERM"), CANCEL_GRACE);
+					failFastKill = setTimeout(() => signalAll("SIGTERM"), options.grace ?? CANCEL_GRACE);
 				}
 			};
 			/**

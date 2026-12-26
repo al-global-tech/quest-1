@@ -2,11 +2,12 @@ import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { parse, SIZES } from "@kixel-ai/quest-core/doc";
 import {
-	CLAUDE_ASK,
 	drawExperiment,
 	ENDED_EXPERIMENTS,
+	EXCLUDED,
 	EXPERIMENTS,
 	type Experiment,
+	REVIEW_M_SINGLE_OPUS,
 	WRITER_EXPERIMENTS,
 } from "@kixel-ai/quest-core/experiments";
 import { parseRouting } from "@kixel-ai/quest-core/record";
@@ -38,25 +39,35 @@ test("routing accepts independent assignments and rejects malformed maps", () =>
 		expect(() => parseRouting({ ...routing, experiments })).toThrow();
 });
 
-test("every first byte preserves the original writer and reviewer draws", () => {
+test("every first byte of its own prefixed hash decides each writer and reviewer draw", () => {
 	const byte = (key: string) => createHash("sha256").update(key).digest()[0]!;
-	const seen = [new Set<number>(), new Set<number>()] as const;
-	for (let i = 0; seen.some((s) => s.size < 256); i++) {
+	const seen = new Map(EXPERIMENTS.map(({ id }) => [id, new Set<number>()]));
+	for (let i = 0; [...seen.values()].some((s) => s.size < 256); i++) {
 		const path = `quest/m1/π-${i}.md`,
 			key = `owner/repo#${i + 1}`;
-		const writer = byte(path),
-			review = byte(`claude-ask:${key}`);
-		if (!seen[0].has(writer))
-			for (const size of SIZES) {
-				const { arm } = questWriters(parse(path, `# [${size}] Test\n`));
-				const experiment = WRITER_EXPERIMENTS.find((each) => each.sizes[0] === size);
-				const threshold = experiment?.arms.find((each) => each.arm === "B")?.share;
-				expect(arm).toBe(threshold === undefined ? null : writer < threshold ? "B" : "A");
-			}
-		expect(drawExperiment(CLAUDE_ASK, key)).toBe(review < 64 ? "B" : "A");
-		seen[0].add(writer);
-		seen[1].add(review);
+		for (const size of SIZES) {
+			const experiment = WRITER_EXPERIMENTS.find((each) => each.sizes[0] === size);
+			const writer = experiment && byte(`${experiment.id}:${path}`);
+			if (experiment && seen.get(experiment.id)!.has(writer!)) continue;
+			const { arm } = questWriters(parse(path, `# [${size}] Test\n`));
+			expect(arm).toBe(writer === undefined ? null : writer < 64 ? "B" : "A");
+			if (experiment) seen.get(experiment.id)!.add(writer!);
+		}
+		const review = byte(`review-m-single-opus:${key}`);
+		expect(drawExperiment(REVIEW_M_SINGLE_OPUS, key)).toBe(review < 64 ? "B" : "A");
+		seen.get(REVIEW_M_SINGLE_OPUS.id)!.add(review);
 	}
+});
+
+test("each running experiment hashes under its own prefix, while cohorts that drew without one keep none", () => {
+	const prefixes = EXPERIMENTS.map(({ hashPrefix }) => hashPrefix);
+	expect(prefixes).not.toContain("");
+	expect(new Set(prefixes).size).toBe(prefixes.length);
+	expect(ENDED_EXPERIMENTS.filter(({ hashPrefix }) => hashPrefix === "").map(({ id }) => id)).toEqual([
+		"m-opus-astra",
+		"l-opus-astra",
+		"xl-opus-astra",
+	]);
 });
 
 test("registry partitions each byte exactly once and every writer arm resolves to a model", () => {
@@ -66,6 +77,7 @@ test("registry partitions each byte exactly once and every writer arm resolves t
 		const names = experiment.arms.map((a) => a.arm);
 		expect(new Set(names).size).toBe(names.length);
 		expect(names).toContain(experiment.control);
+		expect(names).not.toContain(EXCLUDED);
 		expect(experiment.arms.reduce((n, a) => n + a.share, 0)).toBe(256);
 		for (const { share } of experiment.arms) expect(Number.isInteger(share) && share > 0).toBe(true);
 	}
@@ -80,6 +92,14 @@ test("registry partitions each byte exactly once and every writer arm resolves t
 		}
 	}
 	expect(Object.keys(WRITER_MODELS).sort()).toEqual(WRITER_EXPERIMENTS.map((e) => e.id).sort());
+});
+
+test("no writer pilot runs while Astra temporarily leads coding", () => {
+	expect(WRITER_EXPERIMENTS).toEqual([]);
+	for (const size of SIZES) {
+		const path = `quest/m1/${size.toLowerCase()}.md`;
+		expect(questWriters(parse(path, `# [${size}] Test\n`))).toMatchObject({ arm: null, cohort: null });
+	}
 });
 
 // The maintainer capped experiments (AGENTS.md): end the running question before asking another.

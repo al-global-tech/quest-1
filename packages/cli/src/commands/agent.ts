@@ -3,7 +3,8 @@
 import { readFileSync } from "node:fs";
 import { resumeHolds } from "../pr/hold-owners";
 import { CONTEXT_PACKS, contextPacks } from "../quest/context";
-import { agyHook, hook as handleHook } from "../quest/hooks";
+import { agyHook } from "../quest/hooks/agy";
+import { hook as handleHook } from "../quest/hooks/dispatch";
 import { CHECKED_CONTEXT, USER_ASKED } from "../quest/rules";
 import { CONTEXT, GUIDE, GUIDE_SECTIONS, guideSections, SKILLS, sectionHeading, skill } from "../quest/skills";
 import { callingSession } from "../sys/session";
@@ -104,10 +105,8 @@ export function registerHook(cli: Cli): void {
 		)
 		.option("--codex", "The event is Codex's")
 		.option("--agy", "The event is Antigravity's")
-		.option("--packs", "Print only the primary language packs for Claude Code's start event")
-		.action((options: { codex?: boolean; agy?: boolean; packs?: boolean }) => {
-			if ([options.codex, options.agy, options.packs].filter(Boolean).length > 1)
-				throw new UsageError("--codex, --agy, and --packs name different hooks");
+		.action((options: { codex?: boolean; agy?: boolean }) => {
+			if (options.codex && options.agy) throw new UsageError("--codex and --agy name different hooks");
 			if (options.agy) {
 				out.stdout(agyHook(readFileSync(0, "utf8"), process.env, flushRecords));
 				return;
@@ -117,11 +116,10 @@ export function registerHook(cli: Cli): void {
 				handleHook(input, {
 					env: process.env,
 					codex: options.codex === true,
-					packs: options.packs === true,
 					flush: flushRecords,
 				}),
 			);
-			if (input.hook_event_name !== "SessionStart" || options.packs || typeof input.session_id !== "string") return;
+			if (input.hook_event_name !== "SessionStart" || typeof input.session_id !== "string") return;
 			const variable = options.codex ? "CODEX_THREAD_ID" : "CLAUDE_CODE_SESSION_ID";
 			const { pid } = callingSession({ CLAUDE_PID: process.env.CLAUDE_PID, [variable]: input.session_id });
 			const resumed = { harness: options.codex ? "codex" : "claude", session: input.session_id, pid };

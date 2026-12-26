@@ -192,6 +192,13 @@ Declare the exact files the command writes. A directory is allowed, but only
 for one holding nothing written by hand: a pass may rewrite anything under a
 declared path, and the dropped head's review carries onto what it wrote.
 
+A review also carries across a merge of the base made outside the watcher that
+regenerates these files in the merge commit, as long as the PR's author can
+push. The merge must change nothing else of its own, and the merged base
+commit's `quest.toml` names the paths. Nothing reruns the command, so such a
+merge can hold any content in a declared file. Workflows, actions, code owners
+files, submodules, and contributors' PRs always need a new review.
+
 Only the base defines the command and paths. On a conflict confined to
 these paths the watcher takes the base's side before regeneration. On a
 failed build it publishes only changed output. The host must provide
@@ -341,7 +348,10 @@ watcher is the base's only writer outside an admin's emergency bypass.
 Its picks are the open PRs whose auto-merge `quest merge --land` armed, pinned
 to their head, in the order they were armed. It ejects, with a comment, a pick
 whose head moved since its pin, that lacks a pin, that has a requested change
-or unresolved conversations, or whose required check failed. Pins, required
+or unresolved conversations, or whose required check failed. It ejects as
+`unreviewed` a pick whose head has a failing `quest review` status, or changes a
+[protected path](review.md#protected-paths) no passing review covers; a review
+carries to a head the watcher regenerated from the reviewed one. Pins, required
 checks, reviews, conversations, and rulesets stay enforced, and ruleset rules
 it cannot uphold refuse the queue, as does, every pass, classic branch
 protection or a ruleset that refuses a direct push without letting the App
@@ -397,14 +407,17 @@ commits, with fresh dates, so GitHub fires a new run for it.
 The base's required checks other than `quest land`, reported on the
 candidate's tip, decide it. Once they pass, and the base is still the one it
 tested, the watcher checks each pick again live: still open, armed with the
-same pick at the same head, with no changes requested, unheld, and cleared; a
+same pick at the same head, with no changes requested, unheld, cleared, still
+reviewed, and with no [signal](#signals-that-hold-a-head) or, when the base
+requires resolved conversations, unresolved thread; a
 pick that fails this gives the candidate up, and the next pass ejects it. It then records the landing,
 pushes each squash pick's topic branch in the repository, still at the tested
 head, to its landed commit (leased on that head, so a writer's push is never
 replaced), and fast-forwards the base to the tip in one push leased on the
 tested base, so every pick lands as exactly the tested tree or none does.
 GitHub marks a PR merged only when a base push brings in the head it already
-shows, so the heads move first. It never moves the default branch, or one with
+shows, so the heads move first. Just before the base push it checks each pick live once
+more, carrying the review of the tested head to the commit its branch moved to. It never moves the default branch, or one with
 classic protection or rules guarding its history, such as `main` as the head
 of a PR into `release`. If the base push fails, or a pick was closed in the
 meantime, it puts each moved branch back on its tested head before giving up.
@@ -422,7 +435,8 @@ since. An interrupted landing
 resumes from its record: a fast-forward whose answer was lost settles, and one
 that never happened lands or rebuilds as the candidate stands. A base that
 moved during the build, or a pick that left the queue, rebuilds the rest at no
-cost to them.
+cost to them. With an ingest server configured, each landing stays in the
+queue's state until that server takes its event, posted again each full pass.
 
 The candidate's push runs its picks' own workflow changes, so a fork can
 rewrite any guard that lives there. For a queue workflow on a private runner,
@@ -517,7 +531,9 @@ merge ends the pick. There are two kinds:
   `Automated review by <name>`) on the head, when the base requires that
   reviewer: on the commit it reviewed, GitHub reports a check posted by the
   bot account the review came from, a check run from its app or a commit
-  status it created, as required for the PR. Every GitHub Actions workflow
+  status it created, as required for the PR. Before that check reports, a base
+  rule that takes a required check only from that bot's app counts too, except
+  GitHub Actions, for which only a required workflow counts. Every GitHub Actions workflow
   posts as `github-actions[bot]`, so a reviewer posting as that account is
   required wherever any Actions job is, and one posting as its own bot from a
   required workflow is not. A review thread

@@ -2,7 +2,7 @@
 
 import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { homedir, hostname } from "node:os";
+import { hostname } from "node:os";
 import { FINDERS, type Finder } from "@kixel-ai/quest-core/breakage";
 import { InputError } from "@kixel-ai/quest-core/forge";
 import { QUERY_FORMATS, type QueryFormat } from "@kixel-ai/quest-protocol/query";
@@ -12,7 +12,6 @@ import { lockFile } from "../sys/lock";
 import { removeSender } from "../sys/service";
 import { envSession, envSessions } from "../sys/session";
 import { type FlushDependencies, flush, RECORDS_INTERVAL, schedule } from "../telemetry/flush";
-import { implementerLine, invokingSession, sessionWriter } from "../telemetry/implementer";
 import { QUERY_TOKEN, query, SCHEMA_SQL, SERVER_URL } from "../telemetry/query";
 import { namedHarness, type RouteOptions, routeCommand, routeOptions, saveRoute } from "../telemetry/route-command";
 import { BACKOFF_START, background, parseInstant, reportIncident } from "../telemetry/send";
@@ -20,6 +19,7 @@ import { pricingKey, runTokenMax } from "../telemetry/sessions";
 import { nonEmpty, positiveInteger } from "./arguments";
 import { type Cli, DOCS, UsageError } from "./cli";
 
+<<<<<<< HEAD
 /** Register `quest implementer`. */
 export function registerImplementer(cli: Cli): void {
 	const { print, program } = cli;
@@ -41,6 +41,39 @@ export function registerImplementer(cli: Cli): void {
 				sessions: runTokenMax,
 			});
 			print(implementerLine(writer));
+=======
+/** Register `quest writer`. */
+export function registerWriter(cli: Cli): void {
+	const { claimDependencies, print, printJson, program, pulls, settle } = cli;
+	program
+		.command("writer")
+		.summary("Print the writer A/B arm entry an iterate of an armed PR runs, as Kixel Quest records it")
+		.description(
+			"Print the entry an iterate of <pr> runs when the PR's writer ran a writer A/B cohort that still " +
+				"runs, as Kixel Quest records it. Fails when none did; run the first entry of quest models <size> " +
+				"that can run then.\n\n" +
+				`Reads the server ${INGEST_URL} names with the token in ${INGEST_TOKEN}, or both from ` +
+				"$XDG_CONFIG_HOME/quest/ingest.json when neither is set. Prints harness, model, effort, arm, and cohort, tab-separated. Uses GH_TOKEN, GITHUB_TOKEN, " +
+				"or gh auth token.\n\n" +
+				`${DOCS}/routing.md`,
+		)
+		.argument("<pr>", PR_ARGUMENT)
+		.addArgument(new Argument("<size>", "The iterate's size").choices(SIZES))
+		.addOption(new JsonOption(iterateOutput, "Print one JSON object"))
+		.action((value: string, _size: Size, options: { json?: boolean }) => {
+			const work = (async () => {
+				const [pull] = (await pulls([value])) as [PullRequest];
+				const { id } = await currentRepository(new GitHub(claimDependencies().github()), pull);
+				const writers = await readPullWriters({ repositoryId: id, number: pull.number }, { env: process.env, fetch });
+				if (writers === null)
+					throw new Error(`Kixel Quest records no writer for ${pull.owner}/${pull.repo}#${pull.number}`);
+				return iterateEntry(writers);
+			})();
+			settle(work, (entry) => {
+				if (options.json) printJson(iterateOutput, entry);
+				else print([entry.harness, entry.model, entry.effort, entry.arm, entry.cohort].join("\t"));
+			});
+>>>>>>> origin/main
 		});
 }
 
@@ -55,6 +88,8 @@ export function registerQuery(cli: Cli): void {
 				`${QUERY_TOKEN}, or with both from $XDG_CONFIG_HOME/quest/query.json when ${QUERY_TOKEN} is unset. ` +
 				"Start from the curated v_* views, which --schema lists before the raw tables. Queries stop at 10 " +
 				"seconds or 100,000 rows.\n\n" +
+				"Exits 0 when done, 2 for invalid arguments, and 1 for other failures, such as a missing token or a " +
+				"statement the server refuses.\n\n" +
 				`${DOCS}/telemetry.md#querying-telemetry`,
 		)
 		.argument("[sql]", "The SQL statement, or - to read it from stdin")

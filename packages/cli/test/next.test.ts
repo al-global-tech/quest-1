@@ -1,26 +1,23 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { type Doc, parse, type Size } from "@kixel-ai/quest-core/doc";
+import * as experiments from "@kixel-ai/quest-core/experiments";
 import type { PullFiles, Status } from "@kixel-ai/quest-core/forge";
 import { handBackWaits } from "@kixel-ai/quest-core/pr-body";
 import { commit } from "@kixel-ai/quest-core/test/git-history";
 import { type CheckedWait, type WaitingQuest, waiting } from "@kixel-ai/quest-core/unblocked";
 import * as github from "@kixel-ai/quest-github/claims";
 import * as files from "@kixel-ai/quest-github/files";
+import * as trust from "@kixel-ai/quest-github/review-trust";
 import * as status from "@kixel-ai/quest-github/status";
 import type { HostProbe } from "../src/ci/probe";
 import type { ClaimDependencies, Upstream } from "../src/pr/claims";
-import { hostList, type ProbedHost, probeFleet, rankFleet } from "../src/pr/fleet";
+import { hostList, type ProbedHost, probeFleet, rankFleet, rankWork } from "../src/pr/fleet";
 import { logCompaction, saveLoop } from "../src/pr/loop";
-import {
-	gather,
-	type NextFacts,
-	nextAction,
-	nextLine,
-	type PullState,
-	plan as planned,
-	reporter,
-	rotation,
-} from "../src/pr/next";
+import { nextAction } from "../src/pr/next/action";
+import { reporter } from "../src/pr/next/checks";
+import { gather, type NextFacts, type PullState, rotation } from "../src/pr/next/gather";
+import { plan as planned } from "../src/pr/next/plan";
+import { nextLine } from "../src/pr/next/render";
 import { type Routine, type RoutinePull, routine } from "../src/pr/routine";
 import * as models from "../src/review/models";
 import { cacheRunawaySessions } from "../src/telemetry/health";
@@ -71,17 +68,27 @@ type Given = Partial<Omit<Status, "checks">> & {
 	routine?: Routine | null;
 	parkable?: boolean;
 	recorded?: RecordedPull;
+	trivial?: boolean;
+	stall?: string;
 };
 
 /** A writer's ready PR that passes every mechanical gate, changed by `given`. */
 function pull(given: Given = {}, number = 1): PullState {
 	const { branch = "quest/m0/a", from = "o/r", body = "", files = ["src/a.ts"], sweep, checks, ...rest } = given;
 	const { waits = handBackWaits(body), resolvesThreads = false, workflows = [QUEUE_WORKFLOW], ...others } = rest;
-	const { optOut = null, routine = null, parkable = true, recorded = null, ...status } = others;
+	const {
+		optOut = null,
+		routine = null,
+		parkable = true,
+		recorded = null,
+		trivial = false,
+		stall = null,
+		...status
+	} = others;
 	const url = `https://github.com/o/r/pull/${number}`;
 	return {
 		sweep: { number, url, files, changes: {}, headSha: HEAD, base: "main", idleSince: LATER, ...sweep },
-		pull: { branch, head: from, body },
+		pull: { branch, head: from, sha: HEAD, body },
 		waits,
 		resolvesThreads,
 		workflows,
@@ -89,6 +96,8 @@ function pull(given: Given = {}, number = 1): PullState {
 		routine,
 		parkable,
 		recorded,
+		trivial,
+		stall,
 		status: {
 			url,
 			author: { login: "writer", access: "write" },
@@ -195,6 +204,42 @@ const cases: [string, Given, string][] = [
 	["queued", { mergeQueue: { state: "queued", position: 1, enqueuedAt: AT } }, "wait: queued"],
 	["armed on the head", { autoMerge: armed(HEAD) }, "wait: queued"],
 	["armed on a head GitHub cannot name yet", { autoMerge: armed(null) }, "wait: queued"],
+	[
+		"armed on an unnamed head with a signal",
+		{ autoMerge: armed(null), signals: [signal] },
+		"dispatch_iterate: signal auto_merge_unverified",
+	],
+	[
+		"armed on an unnamed head with changes requested",
+		{ autoMerge: armed(null), reviewDecision: "changes_requested", threads: [thread] },
+		"dispatch_iterate: changes_requested auto_merge_unverified",
+	],
+	[
+		"armed on an unnamed head with open findings",
+		{ autoMerge: armed(null), checks: { failing: [check("quest review", false)] } },
+		"dispatch_iterate: open_findings auto_merge_unverified",
+	],
+	[
+		"armed on an unnamed head with threads the base resolves",
+		{ autoMerge: armed(null), threads: [thread], resolvesThreads: true },
+		"dispatch_iterate: unresolved_threads auto_merge_unverified",
+	],
+	[
+		"armed on an unnamed head with threads the base ignores",
+		{ autoMerge: armed(null), threads: [thread] },
+		"wait: queued",
+	],
+	[
+		"armed on an unnamed head with an unsettled AFK (unsure)",
+		{ autoMerge: armed(null), afkUnsure: 1 },
+		"ask_human: afk_unsure auto_merge_unverified",
+	],
+	[
+		"armed on an unnamed head with an unsettled AFK (unsure) while checks run",
+		{ autoMerge: armed(null), afkUnsure: 1, checks: { pending: [check("CI")] } },
+		"ask_human: afk_unsure auto_merge_unverified",
+	],
+	["armed on the head with a signal", { autoMerge: armed(HEAD), signals: [signal] }, "wait: queued"],
 	["armed on an older head", { autoMerge: armed(OLD) }, "merge_candidate: gates_passed"],
 	["armed but conflicting", { autoMerge: armed(HEAD), mergeable: "conflicting" }, "dispatch_iterate: conflict"],
 	["held", { holds: [hold], idleReason: "held" }, "wait: held [stale_hold]"],
@@ -264,7 +309,12 @@ const cases: [string, Given, string][] = [
 	[
 		"edits since the review",
 		{ reviewRecord: { state: "stale", head: OLD, localReview: true, askFirst: [] } },
-		"merge_candidate: gates_passed [trivial_edits]",
+		"dispatch_review: stale_review",
+	],
+	[
+		"edits since the review proven trivial",
+		{ reviewRecord: { state: "stale", head: OLD, localReview: true, askFirst: [] }, trivial: true },
+		"merge_candidate: gates_passed",
 	],
 	[
 		"edits since the review of a workflow PR",
@@ -296,6 +346,21 @@ const cases: [string, Given, string][] = [
 		"a contributor's lock, whatever their body waits on",
 		{ ...reader, locked: true, idleReason: "maintainer", body: "## Waiting\n\n- Maintainer: merge it\n" },
 		"ask_human: review_lock",
+	],
+	[
+		"a stalled review",
+		{ checks: { failing: [check("quest review")] }, stall: "s" },
+		"ask_human: review_stall open_findings",
+	],
+	[
+		"a stalled review handed back as a decision",
+		{ checks: { failing: [check("quest review")] }, stall: "s", ...waits(DECISION) },
+		"ask_human: review_stall open_findings",
+	],
+	[
+		"a stalled review under an ended hold",
+		{ checks: { failing: [check("quest review")] }, stall: "s", holds: [hold], idleReason: "abandoned" },
+		"ask_human: review_stall open_findings",
 	],
 	["an unsettled AFK (unsure)", { afkUnsure: 1 }, "ask_human: afk_unsure"],
 	["a release", { ...bot, branch: "release-plz-2026-12-20" }, "ask_human: release"],
@@ -329,6 +394,14 @@ const cases: [string, Given, string][] = [
 		{ decisions: "pending", body: "## Review\n\n- pick: a\n\n## Decisions\n\n- Maintainer: keep — fine\n" },
 		"merge_candidate: gates_passed [flagged_decisions]",
 	],
+	[
+		"flagged with a settling entry for each cited place",
+		{
+			decisions: "pending",
+			body: "## Review\n\n- `pick` `docs/a.md:3`: a\n- `pick` `b.ts:9`: b\n\n## Decisions\n\n- Maintainer: (`docs/a.md:3`) keep\n- Maintainer: b.ts:9 stays\n",
+		},
+		"merge_candidate: gates_passed",
+	],
 	["listed, then passed by another clone", { body: "## Review\n\n- pick: a\n" }, "ask_human: decisions_pending"],
 	["flagged on a bot's PR", { ...bot, decisions: "pending" }, "ask_human: decisions_pending"],
 	// Untracked work
@@ -337,6 +410,16 @@ const cases: [string, Given, string][] = [
 		"no quest and a conflict",
 		{ branch: "feat/x", mergeable: "conflicting" },
 		"dispatch_iterate: conflict [untracked_feature]",
+	],
+	[
+		"documentation no quest covers",
+		{ branch: "fix/x", files: ["docs/a.md", "README.md"] },
+		"merge_candidate: gates_passed",
+	],
+	[
+		"instructions no quest covers",
+		{ branch: "fix/x", files: ["docs/a.md", "docs/AGENTS.md"] },
+		"merge_candidate: gates_passed [untracked_feature]",
 	],
 	["a skill's branch", { branch: "quest-run/x" }, "merge_candidate: gates_passed"],
 	[
@@ -443,13 +526,19 @@ const cases: [string, Given, string][] = [
 		"ask_human: auto_merge_off awaiting_pick",
 	],
 	[
-		"an unpicked PR changed since its review and a manual dequeue",
+		"an unpicked PR changed trivially since its review and a manual dequeue",
 		{
 			awaitingPick: true,
 			reviewRecord: { state: "stale", head: OLD, localReview: true, askFirst: [] },
+			trivial: true,
 			...stopped("manual", AT),
 		},
-		"ask_human: awaiting_pick manual_dequeue [trivial_edits manual_dequeue]",
+		"ask_human: awaiting_pick manual_dequeue [manual_dequeue]",
+	],
+	[
+		"an unpicked PR changed since its review",
+		{ awaitingPick: true, reviewRecord: { state: "stale", head: OLD, localReview: true, askFirst: [] } },
+		"dispatch_review: stale_review",
 	],
 	["an unpicked conflict", { awaitingPick: true, mergeable: "conflicting" }, "dispatch_iterate: conflict"],
 	[
@@ -584,6 +673,8 @@ test("--afk marks what /quest-afk may decide and what it holds, and changes no a
 	expect(decide({ idleReason: "locked" }, afk)).toBe("ask_human: review_lock decide");
 	// The first AFK unlock left an `AFK (unsure)`, and a second is the user's.
 	expect(decide({ idleReason: "locked", afkUnsure: 1 }, afk)).toBe("ask_human: review_lock hold");
+	const stalled = { checks: { failing: [check("quest review")] }, stall: "s", ...waits(DECISION) };
+	expect(decide(stalled, afk)).toBe("ask_human: review_stall open_findings hold");
 	const held = [{ afkUnsure: 1 }, { awaitingPick: true }, { ...reader, securityPass: "clear" as const }];
 	for (const given of [...held, stopped("manual")]) expect(decide(given, afk)).toMatch(/^ask_human: \S+ hold/);
 	for (const [, given] of cases) {
@@ -670,7 +761,7 @@ test("no combination of facts makes a merge candidate past a mechanical gate", (
 		author: ["writer", "bot", "stranger"],
 		mergeable: ["mergeable", "conflicting", "unknown"],
 		failing: [null, "CI", "quest review"],
-		record: ["current", "no local reviewer", "diff-identical", "stale", "unknown", null],
+		record: ["current", "no local reviewer", "diff-identical", "stale", "trivial since", "unknown", null],
 		decisions: ["clear", "pending"],
 		body: bodies,
 		unsure: [0, 1],
@@ -689,7 +780,13 @@ test("no combination of facts makes a merge candidate past a mechanical gate", (
 					? null
 					: at.record === "no local reviewer"
 						? { state: "current", head: HEAD, localReview: false, askFirst: [] }
-						: { state: at.record, head: OLD, localReview: true, askFirst: [] },
+						: {
+								state: at.record === "trivial since" ? "stale" : at.record,
+								head: OLD,
+								localReview: true,
+								askFirst: [],
+							},
+			trivial: at.record === "trivial since",
 			decisions: at.decisions,
 			body: at.body,
 			waits: waits.get(at.body)!,
@@ -703,7 +800,9 @@ test("no combination of facts makes a merge candidate past a mechanical gate", (
 		states.push(pull(given, states.length + 1));
 		// The gates as /quest-merge and Merge picks state them, written apart from the planner's order.
 		const reviewed =
-			at.record === "current" || at.record === "diff-identical" || (at.record === "stale" && at.author === "writer");
+			at.record === "current" ||
+			at.record === "diff-identical" ||
+			(at.record === "trivial since" && at.author === "writer");
 		landable.push(
 			at.author !== "stranger" &&
 				at.mergeable === "mergeable" &&
@@ -756,19 +855,37 @@ test("ready quests start with their models, leaving out claims and naming open P
 const starts = (docs: Doc[]) =>
 	plan(facts({ docs, claims: [] })).flatMap((item) => (item.action === "dispatch_start" ? [item] : []));
 
-test("each entry carries the command its session records, with the arm on the first alone", () => {
-	const docs = tree({ "a.md": "" });
+test("each entry carries the command its session records, every one with the PR's arm", () => {
+	const docs = tree({ "c.md": "" });
 	const listed = models.WRITERS.S;
+	spyOn(models, "questWriters").mockReturnValue({ role: "code", arm: "B", cohort: "s-try", models: listed });
 	expect(starts(docs)[0]!.models.map(({ routeCommand }) => routeCommand)).toEqual(
 		listed.map(
 			(each) =>
-				`quest records route --size S --harness ${each.harness} --model ${each.model} --effort ${each.effort} --role implementing`,
+				`quest records route --size S --harness ${each.harness} --model ${each.model} --effort ${each.effort} --role implementing --arm B --cohort s-try`,
 		),
 	);
-	spyOn(models, "questWriters").mockReturnValue({ role: "code", arm: "B", cohort: "s-try", models: listed });
-	const [first, ...rest] = starts(docs)[0]!.models.map(({ routeCommand }) => routeCommand);
-	expect(first).toEndWith(" --arm B --cohort s-try");
-	for (const command of rest) expect(command).not.toMatch(/--arm|--cohort/);
+});
+
+test("a start kept out of the writer A/B records the cohort it was kept out of on every entry", () => {
+	const cohort = experiments.ENDED_EXPERIMENTS.find(({ id }) => id === "s-opus-effort-down")! as experiments.Experiment<
+		"A" | "B"
+	>;
+	spyOn(experiments, "writerCohort").mockImplementation((size) => (size === "S" ? cohort : undefined));
+	const commands = (size: Size) =>
+		starts(tree({ "c.md": "\n## Role\n\n- advice\n" }, size))[0]!.models.map(({ routeCommand }) => routeCommand);
+	for (const command of commands("S")) {
+		expect(command).toEndWith(" --role implementing --excluded s-opus-effort-down");
+		const parsed = routeCommand().action(() => {});
+		parsed.parse(command.split(" ").slice(3), { from: "user" });
+		expect(routeOptions(parsed.opts(), parsed.opts().harness).routing).toMatchObject({
+			arm: null,
+			cohort: null,
+			experiments: { "s-opus-effort-down": "excluded" },
+		});
+	}
+	// No cohort enrolls XS.
+	for (const command of commands("XS")) expect(command).toEndWith(" --role implementing");
 });
 
 test("a routing command parses back to the decision it names", () => {
@@ -808,7 +925,7 @@ function probed(host: string, given: Partial<HostProbe> & { load?: number; headr
 
 /** The first quest's fleet, ranked hosts by name and excluded ones with why. */
 function fleetOf(probes: ProbedHost[], body = "", size: Size = "S") {
-	const [item] = rankFleet(starts(tree({ "a.md": body }, size)), probes);
+	const [item] = rankFleet(starts(tree({ "c.md": body }, size)), probes);
 	const { ranked, excluded } = item!.fleet!;
 	return {
 		ranked,
@@ -816,6 +933,34 @@ function fleetOf(probes: ProbedHost[], body = "", size: Size = "S") {
 		excluded: excluded.map(({ host, why }) => `${host}: ${why}`),
 	};
 }
+
+test("gate admit --rank ranks probes for one dispatch as next --hosts does, and refuses what it cannot read", () => {
+	const [listed] = starts(tree({ "a.md": "" }, "M"));
+	const probes = [probed("loaded", { load: 20 }), probed("idle"), probed("mac", { os: "macos" })];
+	const work = {
+		action: "dispatch_start",
+		size: "M",
+		models: listed!.models,
+		arm: listed!.arm,
+		cohort: listed!.cohort,
+		hosts: { os: ["linux"], arch: [], nix: false },
+	};
+	const rank = (hosts: unknown[], change: object = {}) =>
+		rankWork(JSON.stringify({ hosts, work: { ...work, ...change } }));
+	const fleet = rank([...probes, { host: "down", probe: null, error: "timed out" }]);
+	expect(fleet.ranked.map(({ host }) => host)).toEqual(["idle", "loaded"]);
+	expect(fleet.excluded.map(({ host }) => host)).toEqual(["mac", "down"]);
+	expect(fleet.ranked[0]!.routeCommand).toBe(listed!.models[0]!.routeCommand);
+	// Where platform does not matter, a host nobody could probe ranks last.
+	expect(rank([{ host: "down", probe: null }, probes[1]!], { hosts: null }).ranked.map(({ host }) => host)).toEqual([
+		"idle",
+		"down",
+	]);
+	expect(() => rank([probes[0]!, probes[0]!])).toThrow("give each host once");
+	expect(() => rank([{ host: "odd", probe: { ready: true } }])).toThrow("unreadable snapshot");
+	expect(() => rank(probes, { size: "XXL" })).toThrow("size");
+	expect(() => rankWork("nope")).toThrow();
+});
 
 const percent = (remainingPercent: number) => ({ remainingPercent, updatedAt: AT });
 const bad = (state: "missing" | "logged-out" | "unsupported" | "unavailable") => ({ state, error: "why" });
@@ -880,22 +1025,28 @@ test("SSH hides a macOS login and Codex's Windows sandbox, so neither excludes a
 });
 
 test("a host runs the first entry it can, naming those passed over, and ranks below one with room that runs a better entry", () => {
-	const [opus, astra, neon] = models.WRITERS.S;
-	const spent = { claude: percent(0) };
+	const [astra, opus, neon] = models.WRITERS.S;
+	spyOn(models, "questWriters").mockReturnValue({
+		role: "code",
+		arm: "A",
+		cohort: "s-try",
+		models: models.WRITERS.S,
+	});
+	const spent = { codex: percent(0) };
 	const { ranked, excluded } = fleetOf([
-		probed("astra", { quota: spent }),
+		probed("opus", { quota: spent }),
 		probed("full", { ready: false, reason: "queue" }),
 		// Its model has quota left, whatever the provider's total says.
-		probed("model", { load: 35, quota: { claude: { ...percent(0), models: { [opus!.model]: percent(5) } } } }),
-		probed("none", { quota: { ...spent, codex: percent(0) } }),
+		probed("model", { load: 35, quota: { codex: { ...percent(0), models: { [astra!.model]: percent(5) } } } }),
+		probed("none", { quota: { ...spent, claude: percent(0) } }),
 	]);
 	expect(ranked.map(({ host, entry }) => [host, entry])).toEqual([
 		["model", 0],
-		["astra", 1],
+		["opus", 1],
 		["full", 0],
 	]);
 	expect(ranked[1]!.routeCommand).toBe(
-		`quest records route --size S --harness codex --model ${astra!.model} --effort ${astra!.effort} --role implementing --passed claude/${opus!.model}/${opus!.effort}=limited`,
+		`quest records route --size S --harness claude --model ${opus!.model} --effort ${opus!.effort} --role implementing --arm A --cohort s-try --passed codex/${astra!.model}/${astra!.effort}=limited`,
 	);
 	expect(excluded).toHaveLength(1);
 	// Antigravity's small quota spreads its work: the most left first, then unknown.
@@ -1099,6 +1250,9 @@ test("base waits ask, wait, or start once every reference on the quest and its e
 		cleared: true,
 		arm: null,
 		cohort: null,
+		models: expect.arrayContaining([
+			expect.objectContaining({ routeCommand: expect.stringMatching(/ --role implementing$/) }),
+		]),
 		judge: [{ gate: "wait_cleared" }],
 		waits: [{ party: "moq-dev/moq" }],
 	});
@@ -1286,10 +1440,16 @@ test("an iterate lists its size's models, a running arm's entry first with its c
 	expect(first).toBe(routeLine("XS", entry, { role: "iterating", arm: "B", cohort: "m-try" }));
 	expect(rest).toEqual(
 		models.WRITERS.XS.filter((each) => !models.sameEntry(each, entry)).map((each) =>
-			routeLine("XS", each, { role: "iterating" }),
+			routeLine("XS", each, { role: "iterating", arm: "B", cohort: "m-try" }),
 		),
 	);
 	expect(iterate(conflict)).toMatchObject({ arm: null, cohort: null });
+});
+
+test("a body read before the head moved never decides with the newer head's status", () => {
+	const state = pull();
+	state.pull.sha = OLD;
+	expect(plan(facts({ pulls: [state] }))[0]).toMatchObject({ action: "wait", reasons: [{ code: "head_moved" }] });
 });
 
 test("plain output keeps one line per action", () => {
@@ -1360,6 +1520,10 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 	const json = (value: unknown) => new Response(JSON.stringify(value));
 	const client = {
 		viewer: async () => "writer",
+		all: async (path: string) => {
+			expect(path).toBe(`/repos/o/r/commits/${HEAD}/statuses?per_page=100`);
+			return history;
+		},
 		request: async (path: string) =>
 			path.includes("/rules/branches/")
 				? json([{ type: "pull_request", parameters: { required_review_thread_resolution: true } }])
@@ -1403,6 +1567,12 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 		);
 	const ingest = { QUEST_INGEST_URL: "https://kixel.test", QUEST_INGEST_TOKEN: "ingest" };
 	const known = recorded(["low"], "B");
+	const failing = { checks: { failing: [check("quest review")] } };
+	const stalled = structuredClone(known);
+	stalled.progress.attempts = [1, 2, 3].map((round) => ({
+		...known.progress.attempts[0]!,
+		seats: [{ ...known.progress.attempts[0]!.seats[0]!, id: `claude:s${round}:${round}` }],
+	}));
 	const answer = { holds: [], writers: [known.writers, known.writers], progress: [known.progress, known.progress] };
 	const found = await gathered(() => Response.json(answer), ingest);
 	expect(refs).toEqual([{ pulls: [1, 4].map((number) => ({ repositoryId: 9, number })) }]);
@@ -1434,6 +1604,41 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 		routine: null,
 	});
 	expect(found.pulls[3]!.waits).toMatchObject([{ party: "o/r", evidence: [{ kind: "pr-merged", ref: "o/r#9" }] }]);
+	// Only a failing review whose recorded rounds stalled reads the PR's comments, and only rounds since the last count.
+	const comments = spyOn(trust, "writerComments").mockResolvedValue([]);
+	// Every round reviewed one head, of which GraphQL names only the newest status.
+	const at = (day: number, state: string) => ({
+		context: "quest review",
+		state,
+		created_at: `2026-12-${day}T00:00:00Z`,
+	});
+	const history = [23, 22, 21].map((day) => at(day, "failure"));
+	spyOn(trust, "reviewStatuses").mockResolvedValue([
+		{ oid: HEAD, status: { state: "FAILURE", createdAt: "2026-12-23T00:00:00Z" } },
+	]);
+	spyOn(status, "pullRequestStatuses").mockImplementation(async (pulls) =>
+		pulls.map(({ number }) => pull(number === 1 ? failing : {}, number).status!),
+	);
+	const stalls = async (progress: RecordedPull["progress"]) => {
+		const answer = { holds: [], writers: [known.writers, known.writers], progress: [progress, progress] };
+		return (await gathered(() => Response.json(answer), ingest)).pulls.map(({ stall }) => stall);
+	};
+	expect(await stalls(known.progress)).toEqual([null, null, null, null]);
+	expect(comments).not.toHaveBeenCalled();
+	const why = "findings stayed open for 3 rounds in a row";
+	expect(await stalls(stalled.progress)).toEqual([why, null, null, null]);
+	expect(comments).toHaveBeenCalledTimes(1);
+	for (const [day, stall] of [
+		[20, why],
+		[21, null],
+	] as const) {
+		comments.mockResolvedValue([{ login: "writer", at: `2026-12-${day}T12:00:00Z`, body: "Keep going." }]);
+		expect((await stalls(stalled.progress))[0]).toBe(stall);
+	}
+	comments.mockResolvedValue([]);
+	// An acceptance after the first round leaves two.
+	history.splice(2, 0, { ...at(21, "success"), created_at: "2026-12-21T12:00:00Z" });
+	expect((await stalls(stalled.progress))[0]).toBeNull();
 	expect(found.waiting.map(({ path, pr }) => [path, pr])).toEqual([["quest/m0/out.md", null]]);
 	expect(found).toMatchObject({ repository: "o/r", viewer: "writer", push: true });
 	// Asked for by name, it reads those PRs, the statuses the sweep settles included, and no quest's waits or claims.

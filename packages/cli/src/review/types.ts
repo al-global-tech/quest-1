@@ -4,10 +4,12 @@ import { SIZES, type Size } from "@kixel-ai/quest-core/doc";
 import type { Routing } from "@kixel-ai/quest-core/record";
 import { ASK_FIRST_GATES, type AskFirst, type FindingOutcome, SEATS } from "@kixel-ai/quest-core/reviews";
 import type { WriterComment } from "@kixel-ai/quest-github/review-trust";
+import type { PullProgress } from "@kixel-ai/quest-protocol/pr-state";
 import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import type { recorded } from "../telemetry/models-record";
 import type { Skip } from "./errors";
 import { REVIEW_HARNESSES, type ReviewHarness } from "./harness";
+import type { Transport } from "./process";
 
 export const SEVERITIES = ["high", "medium", "low"] as const;
 
@@ -126,8 +128,11 @@ export const round = s.object({
 	askFirst: s.optional(s.array(s.enum(ASK_FIRST_GATES))),
 	/** The security pass the reviewer reported on a contributor's PR; absent on a writer's. */
 	securityPass: s.optional(s.enum(["clear", "failed"])),
-	/** The last round's head and its findings, settled by this round; null on the branch's first round. */
-	earlier: s.nullable(s.object({ head: s.string(), findings: s.array(settled) })),
+	/**
+	 * The last round's findings, settled by this round, and its head, absent when another host ran it; null on the PR's
+	 * first round.
+	 */
+	earlier: s.nullable(s.object({ head: s.optional(s.string()), findings: s.array(settled) })),
 	/** No reviewer ran, since its last round of this very change left nothing open. */
 	unchanged: s.boolean,
 });
@@ -185,15 +190,26 @@ export type ReviewOptions = BaseOptions & {
 	accept?: string;
 };
 
+/** The highest level a PR was reviewed at, or null when none was recorded, and whether a second seat ever ran. */
+export interface ReviewFloor {
+	level: Size | null;
+	twoSeats: boolean;
+}
+
 export interface ReviewDependencies {
 	env: NodeJS.ProcessEnv;
+	/** Runs the reviewers' CLIs, as child processes by default. */
+	transport?: Transport;
 	/**
 	 * The `## Models` record of the open PR from `branch` into `base`, or null when it has none; without
 	 * it, only the options pick the reviewer.
 	 */
 	models?: (root: string, base: string, branch: string) => Promise<PullModels | null>;
-	/** The highest level any host reviewed the open PR at, or null when none did, below which no run goes. */
-	level?: (pull: IdentifiedPull) => Promise<Size | null>;
+	/**
+	 * What any host recorded of reviews of the open PR, or null when it cannot be read: the level no run goes below, and
+	 * the findings another host's run left open.
+	 */
+	progress?: (pull: IdentifiedPull) => Promise<PullProgress | null>;
 	/**
 	 * Fails unless the run can be recorded, before any reviewer spends a round, and returns the open PR it records on,
 	 * or null when there is none; without it, nothing is checked.
@@ -248,9 +264,12 @@ export const tally = s.object({
 	reviewer: s.enum(REVIEW_HARNESSES),
 	/** The seat's tally, kept apart from the pick's; absent for the pick's. */
 	seat: s.optional(s.enum(EXTRA_SEATS)),
-	/** Its latest round's model, effort, and session, which the record names even once a run leaves it out. */
-	model: s.string(),
-	effort: s.string(),
+	/**
+	 * Its latest round's model, effort, and session, which the record names even once a run leaves it out; absent when
+	 * only other hosts ran its rounds.
+	 */
+	model: s.optional(s.string()),
+	effort: s.optional(s.string()),
 	session: s.optional(s.string()),
 	rounds: s.number(),
 	/** Each finding it raised, once however many rounds of either seat keep it open, by its latest severity. */
@@ -291,6 +310,8 @@ export interface Reviewed {
 	head: string;
 	base: Round["base"];
 	sized: { size: Size; from: string };
+	/** Why the review stalled, so the maintainer picks what comes next; absent while its rounds converge. */
+	stallReason?: string;
 	/** The open PR the run was sized and seated for, if any, so its record goes on no other. */
 	pull?: PostedOn;
 	/** The maintainer's reason for accepting the open findings of `rounds`, from `--accept`. */
@@ -333,9 +354,9 @@ export interface PostedOn {
 /** A branch's open PR, with its base repository's GitHub ID, which Kixel Quest keys its records by across renames. */
 export type IdentifiedPull = PostedOn & { repositoryId: number };
 
-/** The base's REVIEW.md, if it has one. */
-export interface Rules {
-	sha: string;
+/** One of the base's agent instruction files, by its repository-relative path. */
+export interface Instructions {
+	path: string;
 	text: string;
 }
 
